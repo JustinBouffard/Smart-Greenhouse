@@ -9,4 +9,12 @@
 
 ##### 3.2 Software/Services
 
-### 4. Screenshots
+##### 3.3 Accounts
+
+### 4. Implementation
+
+### 5. Screenshots
+
+### 6. Troubleshooting and known limitations
+
+### 7. License and Credits
