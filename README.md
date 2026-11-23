@@ -3,7 +3,7 @@
 
 ## 2. Solution Overview
 ### 2.1 Project Architecture
-<img src="images/Architecture diagram.png" alt="Project Architecture" width="300" height="200">
+<img src="images/Architecture diagram.png" alt="Project Architecture" width="600" height="400">
 
 ## 3. List of Components
 ### 3.1 Hardware Inventory
@@ -30,7 +30,7 @@ Final Result
 ## 4. Implementation
 
 ## 5. Screenshots
-<img src="images/Grafana Dashboard Mock Up.png" alt="Grafana Dashboard Mock Up" width="300" height="200">
+<img src="images/Grafana Dashboard Mock Up.png" alt="Grafana Dashboard Mock Up" width="600" height="400">
 
 ## 6. Troubleshooting and known limitations
 
