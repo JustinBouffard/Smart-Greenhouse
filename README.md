@@ -23,8 +23,6 @@
 
 Final Result
 
-<img src="images/Grafana Dashboard Mock Up.png" alt="Grafana Dashboard Mock Up" width="300" height="200">
-
 ### 3.2 Software/Services
 
 ### 3.3 Accounts
@@ -32,7 +30,7 @@ Final Result
 ## 4. Implementation
 
 ## 5. Screenshots
-
+<img src="images/Grafana Dashboard Mock Up.png" alt="Grafana Dashboard Mock Up" width="300" height="200">
 
 ## 6. Troubleshooting and known limitations
 
