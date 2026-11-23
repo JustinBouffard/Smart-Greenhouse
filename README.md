@@ -8,21 +8,21 @@
 ### 3.1 Hardware Inventory
 | Picture | Hardware Name |
 |---|---|
-| ![Raspberry Pi](images/rpi.jpg) | Raspberry Pi 5 4GB |
-| ![Soil Moisture Sensor](images/soil-moisture-sensor.jpg) | Soil moisture sensor |
-| ![Temperature Sensor](images/thermistor.webp) | Thermistor module |
-| ![MCP3008](images/mcp3008.jpg) | MCP3008 analog-to-digital converter |
-| ![Water Pump](images/water-pump.jpg) | 5V Water pump |
-| ![Relay Module](images/relay-module.webp) | 5V Relay module |
-| ![CD Motor](images/dc-motor.jpg) | 5V DC Motor |
-| ![Container Water](images/container-water.jpg) | Container for the water |
-| ![Container Soil](images/container-soil.jpg) | Container for soil |
-| ![Soil](images/soil.jpg) | Soil |
-| ![Plastic Tube](images/tube.jpg) | Plastic tube |
+| <img src="images/rpi.jpg" alt="Raspberry Pi" width="300" height="200"> | Raspberry Pi 5 4GB |
+| <img src="images/soil-moisture-sensor.jpg" alt="Soil Moisture Sensor" width="300" height="200"> | Soil moisture sensor |
+| <img src="images/thermistor.webp" alt="Temperature Sensor" width="300" height="200"> | Thermistor module |
+| <img src="images/mcp3008.jpg" alt="MCP3008" width="300" height="200"> | MCP3008 analog-to-digital converter |
+| <img src="images/water-pump.jpg" alt="Water Pump" width="300" height="200"> | 5V Water pump |
+| <img src="images/relay-module.webp" alt="Relay Module" width="300" height="200"> | 5V Relay module |
+| <img src="images/dc-motor.jpg" alt="DC Motor" width="300" height="200"> | 5V DC Motor |
+| <img src="images/container-water.jpg" alt="Container Water" width="300" height="200"> | Container for the water |
+| <img src="images/container-soil.jpg" alt="Container Soil" width="300" height="200"> | Container for soil |
+| <img src="images/soil.jpg" alt="Soil" width="300" height="200"> | Soil |
+| <img src="images/tube.jpg" alt="Plastic Tube" width="300" height="200"> | Plastic tube |
 
 Final Result
 
-![Final Result](images/final.jpg)
+<img src="images/final.jpg" alt="Final Result" width="600" height="400">
 
 ### 3.2 Software/Services
 
