@@ -151,7 +151,16 @@ python -m pytest -q
 
 ## 6. Hardware Validation and Limitations
 
-Software tests use mocked sensors and actuators. They do not prove that the real sensors are calibrated, relays switch correctly, or components are securely mounted. Complete those checks on the Pi and greenhouse before enabling automatic control.
+Software tests use mocked sensors and actuators. They do not prove that the real sensors are calibrated, relays switch correctly, or components are securely mounted. Complete these checks on the Pi and greenhouse before enabling automatic control:
+
+- [ ] Secure the Pi, ADC, and relay module in a closed enclosure above the reservoir and tray.
+- [ ] Add strain relief to cables crossing enclosure walls and drip loops to cables routed toward water.
+- [ ] Position the soil probe to its marked line and the temperature sensor at plant height, away from direct fan airflow and sunlight.
+- [ ] Record dry/wet soil readings and compare temperature against a known reference; confirm the calibration values above on the assembled unit.
+- [ ] Test pump and fan switching through the relays; verify the pump has water available and both actuators turn off after their durations.
+- [ ] Test cooldown behavior and confirm the Pi logs the decision reasons.
+- [ ] Test `POST /pump` with a valid key and without a key on the Pi; verify the missing-key request returns 401 without operating the pump.
+- [ ] Add photos and observed results to the project report or PR before marking hardware validation complete.
 
 The Grafana image below is a mock-up; dashboard/cloud provisioning and a live end-to-end demonstration are separate project tasks.
 
