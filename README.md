@@ -16,17 +16,20 @@ The edge controller samples the sensors every five seconds, applies the watering
 
 ### 3.1 Hardware inventory
 
-| Component | Purpose |
-|---|---|
-| Raspberry Pi 5 (4 GB) | Runs the edge controller |
-| MCP3008 ADC | Converts the analog sensor outputs |
-| Thermistor module | Measures temperature |
-| Soil-moisture sensor | Measures soil moisture |
-| 5 V relay module | Switches the pump and fan |
-| 5 V water pump, reservoir, and tubing | Waters the plant |
-| DC fan and soil container | Ventilation and plant enclosure |
-
-<img src="images/rpi.jpg" alt="Raspberry Pi" width="180"> <img src="images/mcp3008.jpg" alt="MCP3008 ADC" width="180"> <img src="images/soil-moisture-sensor.jpg" alt="Soil moisture sensor" width="180"> <img src="images/thermistor.webp" alt="Thermistor" width="180">
+| Picture | Component | Purpose |
+|---|---|---|
+| <img src="images/rpi.jpg" alt="Raspberry Pi" width="120"> | Raspberry Pi 5 (4 GB) | Runs the edge controller |
+| <img src="images/mcp3008.jpg" alt="MCP3008 ADC" width="120"> | MCP3008 ADC | Converts the analog sensor outputs |
+| <img src="images/thermistor.webp" alt="Thermistor module" width="120"> | Thermistor module | Measures temperature |
+| <img src="images/soil-moisture-sensor.jpg" alt="Soil moisture sensor" width="120"> | Soil-moisture sensor | Measures soil moisture |
+| <img src="images/relay-module.webp" alt="Relay module" width="120"> | 5 V relay module | Switches the pump and fan |
+| <img src="images/water-pump.jpg" alt="Water pump" width="120"> | 5 V water pump | Waters the plant |
+| <img src="images/container-water.jpg" alt="Water container" width="120"> | Water container and tubing | Supplies water to the plant |
+| <img src="images/fan-palm.jpg" alt="DC fan" width="120"> | DC fan | Ventilates the greenhouse |
+| <img src="images/dc-motor.jpg" alt="DC motor" width="120"> | 5 V DC motor | Project motor component |
+| <img src="images/container-soil.jpg" alt="Soil container" width="120"> | Soil container | Holds the plant and soil |
+| <img src="images/soil.jpg" alt="Soil" width="120"> | Soil | Plant growing medium |
+| <img src="images/tube.jpg" alt="Plastic tube" width="120"> | Plastic tube | Carries water from the reservoir |
 
 ### 3.2 Wiring reference
 
@@ -165,6 +168,8 @@ Software tests use mocked sensors and actuators. They do not prove that the real
 The Grafana image below is a mock-up; dashboard/cloud provisioning and a live end-to-end demonstration are separate project tasks.
 
 <img src="images/Grafana Dashboard Mock Up.png" alt="Grafana dashboard mock-up" width="600" height="400">
+
+<img src="images/final.jpg" alt="Greenhouse project final result" width="600" height="400">
 
 ## 7. License and Credits
 
