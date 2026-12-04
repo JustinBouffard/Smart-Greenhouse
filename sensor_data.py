@@ -7,6 +7,7 @@ import threading
 from datetime import datetime, timezone
 from time import monotonic
 
+from edge.greenhouse.control import decide
 from edge.greenhouse.sensors import soil_moisture_pct, temperature_c
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -32,31 +33,6 @@ def read_temperature_c() -> float:
 
 def read_humidity_pct() -> float:
     return soil_moisture_pct(HUMIDITY_SENSOR.value)
-
-
-def decide(soil_pct: float, temperature_c: float, last_pump_at: float | None, now: float) -> dict:
-    if last_pump_at is not None and now - last_pump_at < PUMP_COOLDOWN_S:
-        pump_seconds, pump_reason = 0, "COOLDOWN"
-    elif soil_pct < 25:
-        pump_seconds, pump_reason = 3, "SOIL_CRITICAL"
-    elif soil_pct < 50:
-        pump_seconds, pump_reason = 1, "SOIL_LOW"
-    else:
-        pump_seconds, pump_reason = 0, "SOIL_OK"
-
-    if temperature_c < 24:
-        fan_seconds, fan_reason = 0, "TEMP_OK"
-    elif temperature_c < 28:
-        fan_seconds, fan_reason = 2, "TEMP_WARM"
-    else:
-        fan_seconds, fan_reason = 3, "TEMP_HOT"
-
-    return {
-        "pump_seconds": pump_seconds,
-        "pump_reason": pump_reason,
-        "fan_seconds": fan_seconds,
-        "fan_reason": fan_reason,
-    }
 
 
 def _turn_off(name: str, reason: str, generation: int) -> None:
@@ -97,7 +73,13 @@ def run_actuator(name: str, seconds: int, reason: str) -> bool:
 def build_reading(last_pump_at: float | None, now: float) -> tuple[dict, float | None]:
     temperature_c = read_temperature_c()
     humidity_pct = read_humidity_pct()
-    decisions = decide(humidity_pct, temperature_c, last_pump_at, now)
+    decisions = decide(
+        humidity_pct,
+        temperature_c,
+        last_pump_at,
+        now,
+        pump_cooldown_s=PUMP_COOLDOWN_S,
+    )
 
     pump_seconds = decisions["pump_seconds"]
     if pump_seconds and run_actuator("pump", pump_seconds, decisions["pump_reason"]):
