@@ -2,10 +2,19 @@ import unittest
 
 from edge.greenhouse.sensors import soil_moisture_pct, temperature_c
 
-
 class SensorCalibrationTests(unittest.TestCase):
     def test_nominal_thermistor_adc_reads_25_c(self):
         self.assertAlmostEqual(temperature_c(0.5), 25.0, places=2)
+
+    def test_steinhart_hart_coefficients_calculate_temperature(self):
+        temperature = temperature_c(
+            1 / 3,
+            steinhart_hart_a=0.001129148,
+            steinhart_hart_b=0.000234125,
+            steinhart_hart_c=8.76741e-8,
+        )
+
+        self.assertAlmostEqual(temperature, 9.90, places=2)
 
     def test_temperature_rejects_adc_endpoints(self):
         for value in (0.0, 1.0):
@@ -14,7 +23,16 @@ class SensorCalibrationTests(unittest.TestCase):
 
     def test_temperature_rejects_non_finite_calibration(self):
         with self.assertRaisesRegex(ValueError, "finite"):
-            temperature_c(0.5, beta=float("nan"))
+            temperature_c(0.5, steinhart_hart_a=float("nan"))
+
+    def test_temperature_rejects_invalid_coefficients(self):
+        with self.assertRaisesRegex(ValueError, "invalid temperature"):
+            temperature_c(
+                0.5,
+                steinhart_hart_a=0,
+                steinhart_hart_b=0,
+                steinhart_hart_c=0,
+            )
 
     def test_soil_calibration_maps_dry_and_wet_endpoints(self):
         self.assertEqual(soil_moisture_pct(0.90), 0)

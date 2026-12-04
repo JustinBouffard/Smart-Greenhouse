@@ -2,9 +2,9 @@ from math import isfinite, log
 
 
 CIRCUIT_RESISTANCE = 10_000
-NOMINAL_TEMPERATURE_K = 298.15
-NOMINAL_RESISTANCE = 10_000
-THERMISTOR_BETA = 3950
+STEINHART_HART_A = 0.00102228469493972
+STEINHART_HART_B = 0.000253164556962025
+STEINHART_HART_C = 0.0
 SOIL_DRY_VALUE = 0.90
 SOIL_WET_VALUE = 0.50
 
@@ -12,9 +12,9 @@ SOIL_WET_VALUE = 0.50
 def temperature_c(
     adc_value: float,
     circuit_resistance: float = CIRCUIT_RESISTANCE,
-    nominal_temperature_k: float = NOMINAL_TEMPERATURE_K,
-    nominal_resistance: float = NOMINAL_RESISTANCE,
-    beta: float = THERMISTOR_BETA,
+    steinhart_hart_a: float = STEINHART_HART_A,
+    steinhart_hart_b: float = STEINHART_HART_B,
+    steinhart_hart_c: float = STEINHART_HART_C,
 ) -> float:
     if not isfinite(adc_value) or not 0 < adc_value < 1:
         raise ValueError(f"ADC reading must be between 0 and 1; received {adc_value}")
@@ -22,22 +22,27 @@ def temperature_c(
         isfinite(value)
         for value in (
             circuit_resistance,
-            nominal_temperature_k,
-            nominal_resistance,
-            beta,
+            steinhart_hart_a,
+            steinhart_hart_b,
+            steinhart_hart_c,
         )
     ):
         raise ValueError("Thermistor calibration values must be finite")
-    if circuit_resistance <= 0 or nominal_resistance <= 0 or beta <= 0:
-        raise ValueError("Thermistor resistances and beta must be positive")
-    if nominal_temperature_k <= 0:
-        raise ValueError("Nominal temperature must be above absolute zero")
+    if circuit_resistance <= 0:
+        raise ValueError("Circuit resistance must be positive")
 
     resistance = circuit_resistance * (1 - adc_value) / adc_value
-    temperature_kelvin = 1 / (
-        log(resistance / nominal_resistance) / beta
-        + 1 / nominal_temperature_k
+    if not isfinite(resistance) or resistance <= 0:
+        raise ValueError("Thermistor resistance must be finite and positive")
+    log_resistance = log(resistance)
+    inverse_temperature = (
+        steinhart_hart_a
+        + steinhart_hart_b * log_resistance
+        + steinhart_hart_c * log_resistance**3
     )
+    if not isfinite(inverse_temperature) or inverse_temperature <= 0:
+        raise ValueError("Steinhart-Hart coefficients produce an invalid temperature")
+    temperature_kelvin = 1 / inverse_temperature
     return temperature_kelvin - 273.15
 
 

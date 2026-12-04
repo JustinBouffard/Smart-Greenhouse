@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from edge.greenhouse.actuators import Switchable
+from edge.greenhouse.settings import Settings
 
 
 class Closeable(Protocol):
@@ -28,12 +29,20 @@ class GreenhouseDevices:
             device.close()
 
 
-def create_devices() -> GreenhouseDevices:
+def create_devices(settings: Settings) -> GreenhouseDevices:
     from gpiozero import MCP3008, OutputDevice
 
     return GreenhouseDevices(
-        thermistor=MCP3008(channel=0),
-        soil_sensor=MCP3008(channel=1),
-        pump=OutputDevice(17, active_high=True, initial_value=False),
-        fan=OutputDevice(27, active_high=True, initial_value=False),
+        thermistor=MCP3008(channel=settings.thermistor_channel),
+        soil_sensor=MCP3008(channel=settings.soil_sensor_channel),
+        pump=OutputDevice(
+            settings.pump_gpio_pin,
+            active_high=settings.pump_active_high,
+            initial_value=False,
+        ),
+        fan=OutputDevice(
+            settings.fan_gpio_pin,
+            active_high=settings.fan_active_high,
+            initial_value=False,
+        ),
     )

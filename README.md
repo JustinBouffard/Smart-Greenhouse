@@ -2,7 +2,11 @@
 
 ## Introduction
 
+<<<<<<< HEAD
+This project uses Python 3.11+ on a Raspberry Pi to read soil moisture and temperature, automatically operate a water pump and fan, publish telemetry to AWS IoT Core, and expose a local API for manual pump control.
+=======
 The Smart Greenhouse uses a Raspberry Pi to measure temperature and soil moisture, control a water pump and fan, publish readings to AWS IoT Core over MQTT, and provide an authenticated local API for manual watering. This README is the repository's main installation, implementation, and reporting guide.
+>>>>>>> origin/develop
 
 ## Documentation and reporting (GitHub-first)
 
@@ -48,7 +52,7 @@ The controller uses BCM GPIO numbering. Confirm the module pin labels and wiring
 | MCP3008 CLK, DOUT, DIN, CS | SPI SCLK (GPIO11), MISO (GPIO9), MOSI (GPIO10), CE0 (GPIO8) |
 | Thermistor analog output | MCP3008 channel 0 |
 | Soil-moisture analog output | MCP3008 channel 1 |
-| Pump relay input | GPIO17 (active high) |
+| Pump relay input | GPIO4 (active low) |
 | Fan relay input | GPIO27 (active high) |
 
 Use an appropriate external supply for the pump and fan; never power a motor from a Pi GPIO pin. Keep electronics above the reservoir, use strain relief and drip loops, and keep water away from electrical connections.
@@ -70,6 +74,20 @@ The default thermistor values follow the project's IoT2 Lab 2 calibration, and t
 
 | Environment setting | Default | Meaning |
 |---|---:|---|
+<<<<<<< HEAD
+| `CIRCUIT_RESISTANCE` | `10000` ohms | Thermistor voltage-divider resistor |
+| `THERMISTOR_SH_A` | `0.00102228469493972` | Steinhart-Hart coefficient A |
+| `THERMISTOR_SH_B` | `0.000253164556962025` | Steinhart-Hart coefficient B |
+| `THERMISTOR_SH_C` | `0` | Steinhart-Hart coefficient C |
+| `SOIL_DRY_VALUE` | `0.90` | ADC reading at the dry calibration point (0%) |
+| `SOIL_WET_VALUE` | `0.50` | ADC reading at the wet calibration point (100%) |
+
+The default thermistor coefficients preserve the previous 10 kOhm, beta-3950 curve (with C=0). For a calibrated Steinhart-Hart curve, set A, B, and C from the thermistor datasheet or calibration; these defaults do not correct wiring or sensor issues.
+
+### 4.2 Decision rules
+
+The controller uses the section 4 thresholds:
+=======
 | `CIRCUIT_RESISTANCE` | `10000` ohms | Thermistor divider resistor |
 | `NOMINAL_TEMPERATURE_K` | `298.15` K | Thermistor reference temperature (25 C) |
 | `NOMINAL_RESISTANCE` | `10000` ohms | Thermistor resistance at reference temperature |
@@ -78,10 +96,21 @@ The default thermistor values follow the project's IoT2 Lab 2 calibration, and t
 | `SOIL_WET_VALUE` | `0.50` | Wet calibration point (100%) |
 
 Soil moisture is a percentage relative to the configured dry and wet ADC points, not a laboratory measurement of volumetric water content.
+>>>>>>> origin/develop
 
 | Input | Condition | Action |
 |---|---|---|
 | Soil moisture | Below 25% | Pump for 3 seconds |
+<<<<<<< HEAD
+| Soil moisture | At least 25% and below 50% | Pump for 1 second |
+| Soil moisture | 50% and above | Do not water; stop the pump |
+| Pump | Within the 60-second cooldown after watering while soil is below 50% | Do not water (`COOLDOWN`) |
+| Temperature | Below 24 C | Fan off |
+| Temperature | At least 24 C and below 28 C | Fan for 2 seconds |
+| Temperature | 28 C and above | Fan for 3 seconds |
+
+Soil at exactly 25% receives the 1-second action; exactly 50% does not water. Temperature at exactly 24 C receives the 2-second fan action; exactly 28 C receives the 3-second action. The assignment's detailed decision table is used for these boundary cases. Alarm transitions (`TEMP_HIGH` and `SOIL_LOW`) are included as `alarm_events` in telemetry and logged only when their state changes.
+=======
 | Soil moisture | Strictly between 25% and 50% | Pump for 1 second |
 | Soil moisture | Exactly 25% or 50%, or above | Do not water |
 | Pump cooldown | Less than 60 seconds since watering | Do not water (`COOLDOWN`) |
@@ -90,6 +119,7 @@ Soil moisture is a percentage relative to the configured dry and wet ADC points,
 | Temperature | Exactly 24 C or at/above 28 C | Fan for 3 seconds |
 
 The service publishes readings and decision reasons. The actuator runner logs each on/off action and its reason.
+>>>>>>> origin/develop
 
 ### Install and run on the Pi
 
@@ -157,7 +187,69 @@ The service publishes readings and decision reasons. The actuator runner logs ea
 `POST /pump` requires the `X-API-Key` header. Missing or invalid keys return HTTP 401; a valid request returns HTTP 202 and runs the configured pump duration. The default API bind address is loopback.
 
 ```bash
+<<<<<<< HEAD
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
+```
+
+Set the runtime environment variables before starting the controller. At minimum, set `AWS_HOST` and `API_KEY`. Do not put keys or certificates in the repository. The certificate variables below are paths to files installed securely on the Pi.
+
+```text
+DEVICE_ID=device_01
+TOPIC=grafana/sensor_data
+AWS_HOST=<your AWS IoT endpoint>
+AWS_PORT=8883
+AWS_ROOT_CA=/etc/greenhouse/certs/rootCA.pem
+AWS_CLIENT_CERT=/etc/greenhouse/certs/device.crt
+AWS_PRIVATE_KEY=/etc/greenhouse/certs/device.key
+API_KEY=<generate a unique random key>
+API_HOST=127.0.0.1
+API_PORT=8080
+```
+
+Optional thresholds, calibration, MCP3008 channels, GPIO pins, and relay polarity are configurable through environment variables; defaults are defined in `edge/greenhouse/settings.py`. The pump defaults to BCM GPIO4 active-low, and the fan defaults to BCM GPIO27 active-high. Alarm defaults are `TEMP_HIGH` raised at 27 C and cleared at 25 C, and `SOIL_LOW` raised below 25% and cleared at 30%. Do not commit the environment file or certificate files.
+
+Hardware overrides include `THERMISTOR_CHANNEL`, `SOIL_SENSOR_CHANNEL`, `PUMP_GPIO_PIN`, `PUMP_ACTIVE_HIGH`, `FAN_GPIO_PIN`, and `FAN_ACTIVE_HIGH`. Alarm thresholds can be overridden with `TEMP_HIGH_RAISE_C`, `TEMP_HIGH_CLEAR_C`, `SOIL_LOW_RAISE_PCT`, and `SOIL_LOW_CLEAR_PCT`.
+
+Run the controller manually from the repository root:
+
+```bash
+python -m edge.greenhouse
+```
+
+### 4.4 Run at boot with systemd
+
+The unit file is `deploy/systemd/greenhouse.service`. It expects the application at `/opt/greenhouse/app`, a virtual environment at `/opt/greenhouse/venv`, and settings in `/etc/greenhouse/greenhouse.env`. Install the repository at that path and create the service account before enabling the unit:
+
+```bash
+sudo useradd --system --create-home --groups gpio greenhouse
+sudo install -d -o greenhouse -g greenhouse /opt/greenhouse
+sudo git clone <repository-url> /opt/greenhouse/app
+sudo python3 -m venv /opt/greenhouse/venv
+sudo /opt/greenhouse/venv/bin/pip install -r /opt/greenhouse/app/requirements.txt
+sudo install -d -m 0750 /etc/greenhouse/certs
+sudoedit /etc/greenhouse/greenhouse.env
+sudo chmod 600 /etc/greenhouse/greenhouse.env
+sudo install -D -m 0644 deploy/systemd/greenhouse.service /etc/systemd/system/greenhouse.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now greenhouse.service
+sudo systemctl status greenhouse.service
+sudo journalctl -u greenhouse.service -f
+```
+
+Install the certificate files under `/etc/greenhouse/certs` with permissions that allow the `greenhouse` service account to read them. Keep the environment file and private key readable only by the required account.
+
+## 5. Manual Pump API
+
+The FastAPI application provides `GET /api/v1/health` and `POST /pump`. The pump endpoint requires the `X-API-Key` header; missing or invalid keys receive HTTP 401. A valid request returns HTTP 202. The default API bind address is loopback (`127.0.0.1`); set `API_HOST=0.0.0.0` only when remote LAN clients need access, and restrict access with network firewall rules.
+
+```bash
+curl -X POST \
+=======
 curl -i -X POST \
+>>>>>>> origin/develop
   -H "X-API-Key: $API_KEY" \
   http://127.0.0.1:8080/pump
 ```
