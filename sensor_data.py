@@ -1,12 +1,13 @@
 from AWSIoTPythonSDK.MQTTLib import AWSIoTMQTTClient
 from gpiozero import MCP3008, OutputDevice
-from math import log
 import config
 import json
 import logging
 import threading
 from datetime import datetime, timezone
 from time import monotonic
+
+from edge.greenhouse.sensors import soil_moisture_pct, temperature_c
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 LOGGER = logging.getLogger(__name__)
@@ -16,15 +17,6 @@ HUMIDITY_SENSOR = MCP3008(channel=1)
 PUMP = OutputDevice(17, active_high=True, initial_value=False)
 FAN = OutputDevice(27, active_high=True, initial_value=False)
 
-# Thermistor calibration values from Lab 2.
-CIRCUIT_RESISTANCE = 10_000
-NOMINAL_TEMPERATURE_K = 298.15
-NOMINAL_RESISTANCE = 10_000
-B = 3950
-
-# Analog humidity calibration values from Lab 3.
-DRY_VALUE = 0.90
-WET_VALUE = 0.50
 PUMP_COOLDOWN_S = 60
 CYCLE_INTERVAL_S = 5
 
@@ -35,22 +27,11 @@ _actuator_generations = {"pump": 0, "fan": 0}
 
 
 def read_temperature_c() -> float:
-    value = THERMISTOR.value
-    if not 0 < value < 1:
-        raise ValueError(f"ADC reading must be between 0 and 1; received {value}")
-
-    resistance = CIRCUIT_RESISTANCE * (1 - value) / value
-    temperature_kelvin = 1 / (
-        log(resistance / NOMINAL_RESISTANCE) / B
-        + 1 / NOMINAL_TEMPERATURE_K
-    )
-    return temperature_kelvin - 273.15
+    return temperature_c(THERMISTOR.value)
 
 
 def read_humidity_pct() -> float:
-    value = HUMIDITY_SENSOR.value
-    humidity_percent = 100 * (DRY_VALUE - value) / (DRY_VALUE - WET_VALUE)
-    return max(0, min(100, humidity_percent))
+    return soil_moisture_pct(HUMIDITY_SENSOR.value)
 
 
 def decide(soil_pct: float, temperature_c: float, last_pump_at: float | None, now: float) -> dict:
