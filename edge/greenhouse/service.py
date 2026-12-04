@@ -6,7 +6,9 @@ from time import monotonic
 from typing import Protocol
 
 from edge.greenhouse.actuators import ActuatorRunner
+from edge.greenhouse.api import create_app
 from edge.greenhouse.control import decide
+from edge.greenhouse.devices import create_devices
 from edge.greenhouse.sensors import soil_moisture_pct, temperature_c
 from edge.greenhouse.settings import Settings
 
@@ -76,27 +78,51 @@ def build_reading(
 def main() -> None:
     settings = Settings.from_env()
     from AWSIoTPythonSDK.MQTTLib import AWSIoTMQTTClient
-    from gpiozero import MCP3008, OutputDevice
+    import uvicorn
 
-    thermistor = MCP3008(channel=0)
-    moisture_sensor = MCP3008(channel=1)
-    pump = OutputDevice(17, active_high=True, initial_value=False)
-    fan = OutputDevice(27, active_high=True, initial_value=False)
-    devices = (thermistor, moisture_sensor, pump, fan)
-    actuators = ActuatorRunner({"pump": pump, "fan": fan}, logger=LOGGER)
-
-    mqtt_client = AWSIoTMQTTClient(settings.device_id)
-    mqtt_client.configureEndpoint(settings.aws_host, settings.aws_port)
-    mqtt_client.configureCredentials(
-        settings.aws_root_ca,
-        settings.aws_private_key,
-        settings.aws_client_cert,
+    devices = create_devices()
+    actuators = ActuatorRunner(
+        {"pump": devices.pump, "fan": devices.fan},
+        logger=LOGGER,
     )
-    mqtt_client.configureConnectDisconnectTimeout(10)
-    mqtt_client.configureMQTTOperationTimeout(5)
 
+    mqtt_client = None
     connected = False
+    api_server = None
+    api_thread = None
     try:
+        mqtt_client = AWSIoTMQTTClient(settings.device_id)
+        mqtt_client.configureEndpoint(settings.aws_host, settings.aws_port)
+        mqtt_client.configureCredentials(
+            settings.aws_root_ca,
+            settings.aws_private_key,
+            settings.aws_client_cert,
+        )
+        mqtt_client.configureConnectDisconnectTimeout(10)
+        mqtt_client.configureMQTTOperationTimeout(5)
+
+        app = create_app(
+            actuators,
+            settings.api_key,
+            settings.manual_pump_duration_s,
+        )
+        api_server = uvicorn.Server(
+            uvicorn.Config(
+                app,
+                host=settings.api_host,
+                port=settings.api_port,
+                log_level="info",
+            )
+        )
+        api_thread = threading.Thread(target=api_server.run, daemon=True)
+        api_thread.start()
+        startup_deadline = monotonic() + 10
+        while not api_server.started:
+            if not api_thread.is_alive():
+                raise RuntimeError("FastAPI server stopped before it became ready")
+            if monotonic() >= startup_deadline:
+                raise TimeoutError("FastAPI server did not start within 10 seconds")
+            threading.Event().wait(0.05)
         mqtt_client.connect()
         connected = True
         last_pump_at = None
@@ -104,8 +130,8 @@ def main() -> None:
             cycle_start = monotonic()
             reading, last_pump_at = build_reading(
                 settings,
-                thermistor,
-                moisture_sensor,
+                devices.thermistor,
+                devices.soil_sensor,
                 actuators,
                 last_pump_at,
                 cycle_start,
@@ -119,9 +145,14 @@ def main() -> None:
     except KeyboardInterrupt:
         LOGGER.info("Stopping greenhouse controller")
     finally:
-        for name in ("pump", "fan"):
-            actuators.run(name, 0, "SHUTDOWN")
-        if connected:
-            mqtt_client.disconnect()
-        for device in devices:
-            device.close()
+        try:
+            if api_server is not None and api_thread is not None:
+                api_server.should_exit = True
+                if api_thread.is_alive():
+                    api_thread.join()
+            for name in ("pump", "fan"):
+                actuators.run(name, 0, "SHUTDOWN")
+            if connected and mqtt_client is not None:
+                mqtt_client.disconnect()
+        finally:
+            devices.close()
