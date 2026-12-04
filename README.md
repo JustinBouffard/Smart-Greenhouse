@@ -2,7 +2,7 @@
 
 ## 1. Introduction
 
-This project uses a Raspberry Pi to read soil moisture and temperature, automatically operate a water pump and fan, publish telemetry to AWS IoT Core, and expose a local API for manual pump control.
+This project uses Python 3.11+ on a Raspberry Pi to read soil moisture and temperature, automatically operate a water pump and fan, publish telemetry to AWS IoT Core, and expose a local API for manual pump control.
 
 ## 2. Solution Overview
 
@@ -42,7 +42,7 @@ The controller uses BCM GPIO numbering. Confirm these connections against the as
 | MCP3008 CLK, DOUT, DIN, CS | SPI SCLK (GPIO11), MISO (GPIO9), MOSI (GPIO10), CE0 (GPIO8) |
 | Thermistor analog output | MCP3008 channel 0 |
 | Soil-moisture analog output | MCP3008 channel 1 |
-| Pump relay input | GPIO17 (active high) |
+| Pump relay input | GPIO4 (active low) |
 | Fan relay input | GPIO27 (active high) |
 
 Use the relay module and an appropriate external supply for the pump/fan loads; do not power a motor or pump from a Pi GPIO pin. Keep the electronics above the reservoir, provide strain relief, and route cables toward water with drip loops. Physical mounting and relay operation still need to be checked on the actual greenhouse.
@@ -56,13 +56,13 @@ The defaults are based on the IoT2 Lab 2 and Lab 3 calibration:
 | Setting | Default | Meaning |
 |---|---:|---|
 | `CIRCUIT_RESISTANCE` | `10000` ohms | Thermistor voltage-divider resistor |
-| `NOMINAL_TEMPERATURE_K` | `298.15` K | Thermistor reference temperature (25 C) |
-| `NOMINAL_RESISTANCE` | `10000` ohms | Thermistor resistance at the reference temperature |
-| `THERMISTOR_BETA` | `3950` | Thermistor beta constant |
+| `THERMISTOR_SH_A` | `0.00102228469493972` | Steinhart-Hart coefficient A |
+| `THERMISTOR_SH_B` | `0.000253164556962025` | Steinhart-Hart coefficient B |
+| `THERMISTOR_SH_C` | `0` | Steinhart-Hart coefficient C |
 | `SOIL_DRY_VALUE` | `0.90` | ADC reading at the dry calibration point (0%) |
 | `SOIL_WET_VALUE` | `0.50` | ADC reading at the wet calibration point (100%) |
 
-These are starting calibration values, not a substitute for validating the assembled sensors in dry and wet soil and against a known temperature reference.
+The default thermistor coefficients preserve the previous 10 kOhm, beta-3950 curve (with C=0). For a calibrated Steinhart-Hart curve, set A, B, and C from the thermistor datasheet or calibration; these defaults do not correct wiring or sensor issues.
 
 ### 4.2 Decision rules
 
@@ -71,14 +71,14 @@ The controller uses the section 4 thresholds:
 | Input | Condition | Action |
 |---|---|---|
 | Soil moisture | Below 25% | Pump for 3 seconds |
-| Soil moisture | Strictly between 25% and 50% | Pump for 1 second |
-| Soil moisture | At either boundary or 50% and above | Do not water |
-| Pump | Within the 60-second cooldown after watering | Do not water (`COOLDOWN`) |
+| Soil moisture | At least 25% and below 50% | Pump for 1 second |
+| Soil moisture | 50% and above | Do not water; stop the pump |
+| Pump | Within the 60-second cooldown after watering while soil is below 50% | Do not water (`COOLDOWN`) |
 | Temperature | Below 24 C | Fan off |
-| Temperature | Strictly between 24 C and 28 C | Fan for 2 seconds |
-| Temperature | At either boundary or above 28 C | Fan for 3 seconds |
+| Temperature | At least 24 C and below 28 C | Fan for 2 seconds |
+| Temperature | 28 C and above | Fan for 3 seconds |
 
-Exact boundary values follow the strict inequalities in the project table. The sensor reading, decision durations, and decision reasons are included in each MQTT message; actuator state changes are also logged locally.
+Soil at exactly 25% receives the 1-second action; exactly 50% does not water. Temperature at exactly 24 C receives the 2-second fan action; exactly 28 C receives the 3-second action. The assignment's detailed decision table is used for these boundary cases. Alarm transitions (`TEMP_HIGH` and `SOIL_LOW`) are included as `alarm_events` in telemetry and logged only when their state changes.
 
 ### 4.3 Install and run
 
@@ -106,7 +106,9 @@ API_HOST=127.0.0.1
 API_PORT=8080
 ```
 
-Optional thresholds and calibration settings are listed in `edge/greenhouse/settings.py`. Do not commit the environment file or certificate files.
+Optional thresholds, calibration, MCP3008 channels, GPIO pins, and relay polarity are configurable through environment variables; defaults are defined in `edge/greenhouse/settings.py`. The pump defaults to BCM GPIO4 active-low, and the fan defaults to BCM GPIO27 active-high. Alarm defaults are `TEMP_HIGH` raised at 27 C and cleared at 25 C, and `SOIL_LOW` raised below 25% and cleared at 30%. Do not commit the environment file or certificate files.
+
+Hardware overrides include `THERMISTOR_CHANNEL`, `SOIL_SENSOR_CHANNEL`, `PUMP_GPIO_PIN`, `PUMP_ACTIVE_HIGH`, `FAN_GPIO_PIN`, and `FAN_ACTIVE_HIGH`. Alarm thresholds can be overridden with `TEMP_HIGH_RAISE_C`, `TEMP_HIGH_CLEAR_C`, `SOIL_LOW_RAISE_PCT`, and `SOIL_LOW_CLEAR_PCT`.
 
 Run the controller manually from the repository root:
 

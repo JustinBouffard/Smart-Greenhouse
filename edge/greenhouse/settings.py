@@ -3,6 +3,13 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Mapping
 
+from edge.greenhouse.sensors import (
+    CIRCUIT_RESISTANCE,
+    STEINHART_HART_A,
+    STEINHART_HART_B,
+    STEINHART_HART_C,
+)
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -18,9 +25,15 @@ class Settings:
     api_key: str
     manual_pump_duration_s: int
     circuit_resistance: float
-    nominal_temperature_k: float
-    nominal_resistance: float
-    thermistor_beta: float
+    thermistor_sh_a: float
+    thermistor_sh_b: float
+    thermistor_sh_c: float
+    thermistor_channel: int
+    soil_sensor_channel: int
+    pump_gpio_pin: int
+    pump_active_high: bool
+    fan_gpio_pin: int
+    fan_active_high: bool
     soil_dry_value: float
     soil_wet_value: float
     pump_cooldown_s: float
@@ -29,6 +42,10 @@ class Settings:
     low_soil_pct: float
     fan_on_temperature_c: float
     fan_hot_temperature_c: float
+    temp_high_raise_c: float
+    temp_high_clear_c: float
+    soil_low_raise_pct: float
+    soil_low_clear_pct: float
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "Settings":
@@ -47,6 +64,14 @@ class Settings:
             except ValueError as exc:
                 raise ValueError(f"{name} must be a valid {cast.__name__}") from exc
 
+        def boolean(name: str, default: str) -> bool:
+            value = env.get(name, default).strip().lower()
+            if value in ("1", "true", "yes", "on"):
+                return True
+            if value in ("0", "false", "no", "off"):
+                return False
+            raise ValueError(f"{name} must be a valid boolean")
+
         settings = cls(
             device_id=env.get("DEVICE_ID", "device_01").strip(),
             topic=env.get("TOPIC", "grafana/sensor_data").strip(),
@@ -59,10 +84,16 @@ class Settings:
             api_port=int(number("API_PORT", "8080", int)),
             api_key=required("API_KEY"),
             manual_pump_duration_s=int(number("MANUAL_PUMP_DURATION_S", "3", int)),
-            circuit_resistance=float(number("CIRCUIT_RESISTANCE", "10000", float)),
-            nominal_temperature_k=float(number("NOMINAL_TEMPERATURE_K", "298.15", float)),
-            nominal_resistance=float(number("NOMINAL_RESISTANCE", "10000", float)),
-            thermistor_beta=float(number("THERMISTOR_BETA", "3950", float)),
+            circuit_resistance=float(number("CIRCUIT_RESISTANCE", str(CIRCUIT_RESISTANCE), float)),
+            thermistor_sh_a=float(number("THERMISTOR_SH_A", str(STEINHART_HART_A), float)),
+            thermistor_sh_b=float(number("THERMISTOR_SH_B", str(STEINHART_HART_B), float)),
+            thermistor_sh_c=float(number("THERMISTOR_SH_C", str(STEINHART_HART_C), float)),
+            thermistor_channel=int(number("THERMISTOR_CHANNEL", "0", int)),
+            soil_sensor_channel=int(number("SOIL_SENSOR_CHANNEL", "1", int)),
+            pump_gpio_pin=int(number("PUMP_GPIO_PIN", "4", int)),
+            pump_active_high=boolean("PUMP_ACTIVE_HIGH", "false"),
+            fan_gpio_pin=int(number("FAN_GPIO_PIN", "27", int)),
+            fan_active_high=boolean("FAN_ACTIVE_HIGH", "true"),
             soil_dry_value=float(number("SOIL_DRY_VALUE", "0.90", float)),
             soil_wet_value=float(number("SOIL_WET_VALUE", "0.50", float)),
             pump_cooldown_s=float(number("PUMP_COOLDOWN_S", "60", float)),
@@ -71,6 +102,10 @@ class Settings:
             low_soil_pct=float(number("LOW_SOIL_PCT", "50", float)),
             fan_on_temperature_c=float(number("FAN_ON_TEMPERATURE_C", "24", float)),
             fan_hot_temperature_c=float(number("FAN_HOT_TEMPERATURE_C", "28", float)),
+            temp_high_raise_c=float(number("TEMP_HIGH_RAISE_C", "27", float)),
+            temp_high_clear_c=float(number("TEMP_HIGH_CLEAR_C", "25", float)),
+            soil_low_raise_pct=float(number("SOIL_LOW_RAISE_PCT", "25", float)),
+            soil_low_clear_pct=float(number("SOIL_LOW_CLEAR_PCT", "30", float)),
         )
         settings.validate()
         return settings
@@ -80,9 +115,6 @@ class Settings:
             raise ValueError("DEVICE_ID, TOPIC, and API_HOST must not be empty")
         numeric_settings = (
             self.circuit_resistance,
-            self.nominal_temperature_k,
-            self.nominal_resistance,
-            self.thermistor_beta,
             self.soil_dry_value,
             self.soil_wet_value,
             self.pump_cooldown_s,
@@ -91,6 +123,13 @@ class Settings:
             self.low_soil_pct,
             self.fan_on_temperature_c,
             self.fan_hot_temperature_c,
+            self.temp_high_raise_c,
+            self.temp_high_clear_c,
+            self.soil_low_raise_pct,
+            self.soil_low_clear_pct,
+            self.thermistor_sh_a,
+            self.thermistor_sh_b,
+            self.thermistor_sh_c,
         )
         if not all(isfinite(value) for value in numeric_settings):
             raise ValueError("Numeric settings must be finite")
@@ -98,10 +137,16 @@ class Settings:
             raise ValueError("AWS_PORT and API_PORT must be between 1 and 65535")
         if self.manual_pump_duration_s <= 0:
             raise ValueError("MANUAL_PUMP_DURATION_S must be positive")
-        if self.circuit_resistance <= 0 or self.nominal_resistance <= 0:
-            raise ValueError("Thermistor resistances must be positive")
-        if self.nominal_temperature_k <= 0 or self.thermistor_beta <= 0:
-            raise ValueError("Thermistor temperature and beta values must be positive")
+        if self.circuit_resistance <= 0:
+            raise ValueError("Circuit resistance must be positive")
+        if not 0 <= self.thermistor_channel <= 7 or not 0 <= self.soil_sensor_channel <= 7:
+            raise ValueError("MCP3008 channels must be between 0 and 7")
+        if self.thermistor_channel == self.soil_sensor_channel:
+            raise ValueError("Thermistor and soil sensors must use different channels")
+        if not 0 <= self.pump_gpio_pin <= 27 or not 0 <= self.fan_gpio_pin <= 27:
+            raise ValueError("GPIO pins must be between 0 and 27")
+        if self.pump_gpio_pin == self.fan_gpio_pin:
+            raise ValueError("Pump and fan must use different GPIO pins")
         if self.soil_dry_value == self.soil_wet_value:
             raise ValueError("SOIL_DRY_VALUE and SOIL_WET_VALUE must differ")
         if self.pump_cooldown_s < 0 or self.cycle_interval_s <= 0:
@@ -110,3 +155,10 @@ class Settings:
             raise ValueError("Soil thresholds must satisfy 0 < critical < low <= 100")
         if self.fan_on_temperature_c >= self.fan_hot_temperature_c:
             raise ValueError("Fan temperature thresholds must be strictly increasing")
+        if self.temp_high_clear_c >= self.temp_high_raise_c:
+            raise ValueError("TEMP_HIGH_CLEAR_C must be below TEMP_HIGH_RAISE_C")
+        if not 0 <= self.soil_low_raise_pct < self.soil_low_clear_pct <= 100:
+            raise ValueError(
+                "SOIL_LOW_RAISE_PCT and SOIL_LOW_CLEAR_PCT must satisfy "
+                "0 <= raise < clear <= 100"
+            )

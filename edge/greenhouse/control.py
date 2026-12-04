@@ -1,4 +1,12 @@
-from math import isfinite
+from math import isclose, isfinite
+
+
+def _at_least(value: float, threshold: float) -> bool:
+    return value > threshold or isclose(value, threshold, rel_tol=0, abs_tol=1e-9)
+
+
+def _below(value: float, threshold: float) -> bool:
+    return value < threshold and not isclose(value, threshold, rel_tol=0, abs_tol=1e-9)
 
 
 def decide(
@@ -35,18 +43,23 @@ def decide(
     if fan_on_temperature_c >= fan_hot_temperature_c:
         raise ValueError("Fan temperature thresholds must be strictly increasing")
 
-    if last_pump_at is not None and now - last_pump_at < pump_cooldown_s:
+    if _at_least(soil_moisture_pct, low_soil_pct):
+        pump_seconds, pump_reason = 0, "SOIL_OK"
+    elif last_pump_at is not None and now - last_pump_at < pump_cooldown_s:
         pump_seconds, pump_reason = 0, "COOLDOWN"
-    elif soil_moisture_pct < critical_soil_pct:
+    elif _below(soil_moisture_pct, critical_soil_pct):
         pump_seconds, pump_reason = 3, "SOIL_CRITICAL"
-    elif critical_soil_pct < soil_moisture_pct < low_soil_pct:
+    elif _at_least(soil_moisture_pct, critical_soil_pct) and _below(
+        soil_moisture_pct,
+        low_soil_pct,
+    ):
         pump_seconds, pump_reason = 1, "SOIL_LOW"
     else:
         pump_seconds, pump_reason = 0, "SOIL_OK"
 
-    if temperature_c < fan_on_temperature_c:
+    if _below(temperature_c, fan_on_temperature_c):
         fan_seconds, fan_reason = 0, "TEMP_OK"
-    elif fan_on_temperature_c < temperature_c < fan_hot_temperature_c:
+    elif _below(temperature_c, fan_hot_temperature_c):
         fan_seconds, fan_reason = 2, "TEMP_WARM"
     else:
         fan_seconds, fan_reason = 3, "TEMP_HOT"
