@@ -20,7 +20,12 @@ def temperature_c(
         raise ValueError(f"ADC reading must be between 0 and 1; received {adc_value}")
     if not all(
         isfinite(value)
-        for value in (circuit_resistance, nominal_temperature_k, nominal_resistance, beta)
+        for value in (
+            circuit_resistance,
+            nominal_temperature_k,
+            nominal_resistance,
+            beta,
+        )
     ):
         raise ValueError("Thermistor calibration values must be finite")
     if circuit_resistance <= 0 or nominal_resistance <= 0 or beta <= 0:

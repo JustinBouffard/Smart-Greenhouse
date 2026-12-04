@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from math import isfinite
 from typing import Mapping
 
 
@@ -77,6 +78,22 @@ class Settings:
     def validate(self) -> None:
         if not self.device_id or not self.topic or not self.api_host:
             raise ValueError("DEVICE_ID, TOPIC, and API_HOST must not be empty")
+        numeric_settings = (
+            self.circuit_resistance,
+            self.nominal_temperature_k,
+            self.nominal_resistance,
+            self.thermistor_beta,
+            self.soil_dry_value,
+            self.soil_wet_value,
+            self.pump_cooldown_s,
+            self.cycle_interval_s,
+            self.critical_soil_pct,
+            self.low_soil_pct,
+            self.fan_on_temperature_c,
+            self.fan_hot_temperature_c,
+        )
+        if not all(isfinite(value) for value in numeric_settings):
+            raise ValueError("Numeric settings must be finite")
         if not 1 <= self.aws_port <= 65535 or not 1 <= self.api_port <= 65535:
             raise ValueError("AWS_PORT and API_PORT must be between 1 and 65535")
         if self.manual_pump_duration_s <= 0:
