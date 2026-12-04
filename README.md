@@ -1,37 +1,162 @@
-# Smart-Greenhouse
+# Smart Greenhouse
+
 ## 1. Introduction
 
+This project uses a Raspberry Pi to read soil moisture and temperature, automatically operate a water pump and fan, publish telemetry to AWS IoT Core, and expose a local API for manual pump control.
+
 ## 2. Solution Overview
-### 2.1 Project Architecture
-<img src="images/Architecture diagram.png" alt="Project Architecture" width="600" height="400">
 
-## 3. List of Components
-### 3.1 Hardware Inventory
-| Picture | Hardware Name |
+The edge controller samples the sensors every five seconds, applies the watering and fan rules below, logs each actuator action with its reason, and publishes the reading and decisions to MQTT.
+
+### 2.1 Architecture
+
+<img src="images/Architecture diagram.png" alt="Project architecture" width="600" height="400">
+
+## 3. Components and Wiring
+
+### 3.1 Hardware inventory
+
+| Component | Purpose |
 |---|---|
-| <img src="images/rpi.jpg" alt="Raspberry Pi" width="300" height="200"> | Raspberry Pi 5 4GB |
-| <img src="images/soil-moisture-sensor.jpg" alt="Soil Moisture Sensor" width="300" height="200"> | Soil moisture sensor |
-| <img src="images/thermistor.webp" alt="Temperature Sensor" width="300" height="200"> | Thermistor module |
-| <img src="images/mcp3008.jpg" alt="MCP3008" width="300" height="200"> | MCP3008 analog-to-digital converter |
-| <img src="images/water-pump.jpg" alt="Water Pump" width="300" height="200"> | 5V Water pump |
-| <img src="images/relay-module.webp" alt="Relay Module" width="300" height="200"> | 5V Relay module |
-| <img src="images/dc-motor.jpg" alt="DC Motor" width="300" height="200"> | 5V DC Motor |
-| <img src="images/container-water.jpg" alt="Container Water" width="300" height="200"> | Container for the water |
-| <img src="images/container-soil.jpg" alt="Container Soil" width="300" height="200"> | Container for soil |
-| <img src="images/soil.jpg" alt="Soil" width="300" height="200"> | Soil |
-| <img src="images/tube.jpg" alt="Plastic Tube" width="300" height="200"> | Plastic tube |
+| Raspberry Pi 5 (4 GB) | Runs the edge controller |
+| MCP3008 ADC | Converts the analog sensor outputs |
+| Thermistor module | Measures temperature |
+| Soil-moisture sensor | Measures soil moisture |
+| 5 V relay module | Switches the pump and fan |
+| 5 V water pump, reservoir, and tubing | Waters the plant |
+| DC fan and soil container | Ventilation and plant enclosure |
 
-Final Result
+<img src="images/rpi.jpg" alt="Raspberry Pi" width="180"> <img src="images/mcp3008.jpg" alt="MCP3008 ADC" width="180"> <img src="images/soil-moisture-sensor.jpg" alt="Soil moisture sensor" width="180"> <img src="images/thermistor.webp" alt="Thermistor" width="180">
 
-### 3.2 Software/Services
+### 3.2 Wiring reference
 
-### 3.3 Accounts
+The controller uses BCM GPIO numbering. Confirm these connections against the assembled unit and the pin labels on your modules before applying power.
 
-## 4. Implementation
+| Signal | Raspberry Pi / controller connection |
+|---|---|
+| MCP3008 VDD and VREF | 3.3 V |
+| MCP3008 AGND and DGND | Ground |
+| MCP3008 CLK, DOUT, DIN, CS | SPI SCLK (GPIO11), MISO (GPIO9), MOSI (GPIO10), CE0 (GPIO8) |
+| Thermistor analog output | MCP3008 channel 0 |
+| Soil-moisture analog output | MCP3008 channel 1 |
+| Pump relay input | GPIO17 (active high) |
+| Fan relay input | GPIO27 (active high) |
 
-## 5. Screenshots
-<img src="images/Grafana Dashboard Mock Up.png" alt="Grafana Dashboard Mock Up" width="600" height="400">
+Use the relay module and an appropriate external supply for the pump/fan loads; do not power a motor or pump from a Pi GPIO pin. Keep the electronics above the reservoir, provide strain relief, and route cables toward water with drip loops. Physical mounting and relay operation still need to be checked on the actual greenhouse.
 
-## 6. Troubleshooting and known limitations
+## 4. Raspberry Pi Software
+
+### 4.1 Sensor calibration
+
+The defaults are based on the IoT2 Lab 2 and Lab 3 calibration:
+
+| Setting | Default | Meaning |
+|---|---:|---|
+| `CIRCUIT_RESISTANCE` | `10000` ohms | Thermistor voltage-divider resistor |
+| `NOMINAL_TEMPERATURE_K` | `298.15` K | Thermistor reference temperature (25 C) |
+| `NOMINAL_RESISTANCE` | `10000` ohms | Thermistor resistance at the reference temperature |
+| `THERMISTOR_BETA` | `3950` | Thermistor beta constant |
+| `SOIL_DRY_VALUE` | `0.90` | ADC reading at the dry calibration point (0%) |
+| `SOIL_WET_VALUE` | `0.50` | ADC reading at the wet calibration point (100%) |
+
+These are starting calibration values, not a substitute for validating the assembled sensors in dry and wet soil and against a known temperature reference.
+
+### 4.2 Decision rules
+
+The controller uses the section 4 thresholds:
+
+| Input | Condition | Action |
+|---|---|---|
+| Soil moisture | Below 25% | Pump for 3 seconds |
+| Soil moisture | Strictly between 25% and 50% | Pump for 1 second |
+| Soil moisture | At either boundary or 50% and above | Do not water |
+| Pump | Within the 60-second cooldown after watering | Do not water (`COOLDOWN`) |
+| Temperature | Below 24 C | Fan off |
+| Temperature | Strictly between 24 C and 28 C | Fan for 2 seconds |
+| Temperature | At either boundary or above 28 C | Fan for 3 seconds |
+
+Exact boundary values follow the strict inequalities in the project table. The sensor reading, decision durations, and decision reasons are included in each MQTT message; actuator state changes are also logged locally.
+
+### 4.3 Install and run
+
+On the Raspberry Pi, clone the repository, create a virtual environment, and install the dependencies:
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
+```
+
+Set the runtime environment variables before starting the controller. At minimum, set `AWS_HOST` and `API_KEY`. Do not put keys or certificates in the repository. The certificate variables below are paths to files installed securely on the Pi.
+
+```text
+DEVICE_ID=device_01
+TOPIC=grafana/sensor_data
+AWS_HOST=<your AWS IoT endpoint>
+AWS_PORT=8883
+AWS_ROOT_CA=/etc/greenhouse/certs/rootCA.pem
+AWS_CLIENT_CERT=/etc/greenhouse/certs/device.crt
+AWS_PRIVATE_KEY=/etc/greenhouse/certs/device.key
+API_KEY=<generate a unique random key>
+API_HOST=127.0.0.1
+API_PORT=8080
+```
+
+Optional thresholds and calibration settings are listed in `edge/greenhouse/settings.py`. Do not commit the environment file or certificate files.
+
+Run the controller manually from the repository root:
+
+```bash
+python -m edge.greenhouse
+```
+
+### 4.4 Run at boot with systemd
+
+The unit file is `deploy/systemd/greenhouse.service`. It expects the application at `/opt/greenhouse/app`, a virtual environment at `/opt/greenhouse/venv`, and settings in `/etc/greenhouse/greenhouse.env`. Install the repository at that path and create the service account before enabling the unit:
+
+```bash
+sudo useradd --system --create-home --groups gpio greenhouse
+sudo install -d -o greenhouse -g greenhouse /opt/greenhouse
+sudo git clone <repository-url> /opt/greenhouse/app
+sudo python3 -m venv /opt/greenhouse/venv
+sudo /opt/greenhouse/venv/bin/pip install -r /opt/greenhouse/app/requirements.txt
+sudo install -d -m 0750 /etc/greenhouse/certs
+sudoedit /etc/greenhouse/greenhouse.env
+sudo chmod 600 /etc/greenhouse/greenhouse.env
+sudo install -D -m 0644 deploy/systemd/greenhouse.service /etc/systemd/system/greenhouse.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now greenhouse.service
+sudo systemctl status greenhouse.service
+sudo journalctl -u greenhouse.service -f
+```
+
+Install the certificate files under `/etc/greenhouse/certs` with permissions that allow the `greenhouse` service account to read them. Keep the environment file and private key readable only by the required account.
+
+## 5. Manual Pump API
+
+The FastAPI application provides `GET /api/v1/health` and `POST /pump`. The pump endpoint requires the `X-API-Key` header; missing or invalid keys receive HTTP 401. A valid request returns HTTP 202. The default API bind address is loopback (`127.0.0.1`); set `API_HOST=0.0.0.0` only when remote LAN clients need access, and restrict access with network firewall rules.
+
+```bash
+curl -X POST \
+  -H "X-API-Key: $API_KEY" \
+  http://127.0.0.1:8080/pump
+```
+
+Run the API and control-logic tests with:
+
+```bash
+python -m pytest -q
+```
+
+## 6. Hardware Validation and Limitations
+
+Software tests use mocked sensors and actuators. They do not prove that the real sensors are calibrated, relays switch correctly, or components are securely mounted. Complete those checks on the Pi and greenhouse before enabling automatic control.
+
+The Grafana image below is a mock-up; dashboard/cloud provisioning and a live end-to-end demonstration are separate project tasks.
+
+<img src="images/Grafana Dashboard Mock Up.png" alt="Grafana dashboard mock-up" width="600" height="400">
 
 ## 7. License and Credits
+
+Project hardware and software sources are documented in the repository. Add license and external-asset credits before distribution.
