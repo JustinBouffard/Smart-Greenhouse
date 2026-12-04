@@ -36,6 +36,16 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PORT"):
             Settings.from_env(self.environ)
 
+    def test_manual_pump_duration_must_be_positive(self):
+        self.environ["MANUAL_PUMP_DURATION_S"] = "0"
+        with self.assertRaisesRegex(ValueError, "MANUAL_PUMP_DURATION_S"):
+            Settings.from_env(self.environ)
+
+    def test_non_finite_threshold_is_rejected(self):
+        self.environ["PUMP_COOLDOWN_S"] = "nan"
+        with self.assertRaisesRegex(ValueError, "finite"):
+            Settings.from_env(self.environ)
+
 
 if __name__ == "__main__":
     unittest.main()
