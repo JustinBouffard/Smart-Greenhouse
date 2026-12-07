@@ -1,0 +1,894 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Smart Greenhouse - complete per-device cloud stack driven by one DeviceId.
+  IoT Core (thing, certs, policies, rules), S3 (raw/curated/athena), Glue job + schedule,
+  Athena, CloudWatch alarms and a Grafana OSS server on EC2.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Device }
+        Parameters: [DeviceId, TopicRoot]
+      - Label: { default: Grafana }
+        Parameters:
+          [
+            GrafanaAdminPassword,
+            TeacherViewerPassword,
+            InstanceType,
+            KeyName,
+            SshCidr,
+            GrafanaCidr,
+          ]
+      - Label: { default: Pipeline and alerts }
+        Parameters: [ScheduleEnabled, NightlyCron, AlertEmail]
+
+Parameters:
+  DeviceId:
+    Type: String
+    Description: Printed Device ID from the box (lowercase letters and digits only, e.g. gh042).
+    AllowedPattern: "^[a-z0-9]{3,20}$"
+    ConstraintDescription: 3-20 lowercase letters/digits (no hyphens or underscores).
+  TopicRoot:
+    Type: String
+    Default: greenhouse
+    Description: MQTT topic root. Topics become <TopicRoot>/<DeviceId>/telemetry, status and realtime.
+  GrafanaAdminPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 12
+    AllowedPattern: "^[A-Za-z0-9!@#%^*_+=.-]{12,}$"
+    ConstraintDescription: At least 12 characters from A-Z a-z 0-9 ! @ # % ^ * _ + = . -
+    Description: Grafana admin password (never the default).
+  TeacherViewerPassword:
+    Type: String
+    NoEcho: true
+    Default: ""
+    AllowedPattern: "^$|^[A-Za-z0-9!@#%^*_+=.-]{12,}$"
+    Description: Optional. If set, creates a Viewer user named "teacher". Never commit this value.
+  InstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.micro, t3.small, t3.medium]
+  KeyName:
+    Type: String
+    Default: ""
+    Description: Optional EC2 key pair name for SSH (Session Manager also works without one).
+  SshCidr:
+    Type: String
+    Default: 127.0.0.1/32
+    Description: Set to your public IP address followed by /32 before deployment to enable SSH.
+  GrafanaCidr:
+    Type: String
+    Default: 127.0.0.1/32
+    Description: Set to your public IP address followed by /32 before deployment to access Grafana.
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Optional email for TEMP_HIGH / SOIL_LOW notifications (confirm the subscription email).
+  ScheduleEnabled:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Keep "false" (on demand) until 3 days before the demo, then update the stack with "true".
+  NightlyCron:
+    Type: String
+    Default: cron(0 5 * * ? *)
+    Description: >-
+      Glue schedules run in UTC. 05:00 UTC = 00:00 in Montreal in winter (EST).
+      Use cron(0 0 * * ? *) for midnight UTC.
+  LatestAl2023Ami:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  HasKey: !Not [!Equals [!Ref KeyName, ""]]
+  HasViewer: !Not [!Equals [!Ref TeacherViewerPassword, ""]]
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+  ScheduleOn: !Equals [!Ref ScheduleEnabled, "true"]
+
+Resources:
+  RawBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "gh-${DeviceId}-raw-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: &bpa
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption: &enc
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+  CuratedBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "gh-${DeviceId}-curated-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: *bpa
+      BucketEncryption: *enc
+
+  AthenaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "gh-${DeviceId}-athena-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: *bpa
+      BucketEncryption: *enc
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireQueryResults
+            Status: Enabled
+            Prefix: results/
+            ExpirationInDays: 30
+
+  SetupFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: setup
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - iot:DescribeEndpoint
+                  - iot:CreateKeysAndCertificate
+                  - iot:UpdateCertificate
+                  - iot:DeleteCertificate
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  [secretsmanager:CreateSecret, secretsmanager:DeleteSecret]
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gh/${DeviceId}/*"
+              - Effect: Allow
+                Action: [s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "${CuratedBucket.Arn}/scripts/*"
+
+  SetupFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 60
+      Role: !GetAtt SetupFunctionRole.Arn
+      Code:
+        ZipFile: |
+          import json, boto3, cfnresponse
+
+          def handler(event, context):
+              p = event["ResourceProperties"]; t = event["RequestType"]; a = p["Action"]
+              pid = event.get("PhysicalResourceId") or a + "-" + p["DeviceId"]
+              data = {}
+              try:
+                  if a == "Endpoint":
+                      if t != "Delete":
+                          data["Address"] = boto3.client("iot").describe_endpoint(
+                              endpointType="iot:Data-ATS")["endpointAddress"]
+                  elif a == "Cert":
+                      iot = boto3.client("iot"); sm = boto3.client("secretsmanager")
+                      if t == "Create":
+                          r = iot.create_keys_and_certificate(setAsActive=True)
+                          sm.create_secret(Name=p["SecretName"], SecretString=json.dumps({
+                              "certificatePem": r["certificatePem"],
+                              "privateKey": r["keyPair"]["PrivateKey"],
+                              "certificateArn": r["certificateArn"]}))
+                          pid = r["certificateId"]
+                      elif t == "Delete":
+                          iot.update_certificate(certificateId=pid, newStatus="INACTIVE")
+                          iot.delete_certificate(certificateId=pid, forceDelete=True)
+                          sm.delete_secret(SecretId=p["SecretName"], ForceDeleteWithoutRecovery=True)
+                      region, acct = context.invoked_function_arn.split(":")[3:5]
+                      data["Arn"] = "arn:aws:iot:%s:%s:cert/%s" % (region, acct, pid)
+                  elif a == "File":
+                      s3 = boto3.client("s3")
+                      if t == "Delete":
+                          s3.delete_object(Bucket=p["Bucket"], Key=p["Key"])
+                      else:
+                          s3.put_object(Bucket=p["Bucket"], Key=p["Key"], Body=p["Body"].encode())
+                      pid = p["Key"]
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, data, pid)
+              except Exception as ex:
+                  ok = cfnresponse.SUCCESS if t == "Delete" else cfnresponse.FAILED
+                  cfnresponse.send(event, context, ok, {}, pid, reason=str(ex))
+
+  IotEndpoint:
+    Type: Custom::IotEndpoint
+    Properties:
+      ServiceToken: !GetAtt SetupFunction.Arn
+      Action: Endpoint
+      DeviceId: !Ref DeviceId
+
+  DeviceCertificate:
+    Type: Custom::IotCertificate
+    Properties:
+      ServiceToken: !GetAtt SetupFunction.Arn
+      Action: Cert
+      DeviceId: !Ref DeviceId
+      SecretName: !Sub "gh/${DeviceId}/device-cert"
+
+  GrafanaCertificate:
+    Type: Custom::IotCertificate
+    Properties:
+      ServiceToken: !GetAtt SetupFunction.Arn
+      Action: Cert
+      DeviceId: !Ref DeviceId
+      SecretName: !Sub "gh/${DeviceId}/grafana-cert"
+
+  Thing:
+    Type: AWS::IoT::Thing
+    Properties:
+      ThingName: !Ref DeviceId
+
+  DevicePolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyName: !Sub "gh_${DeviceId}_device_policy"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: iot:Connect
+            Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/${DeviceId}"
+          - Effect: Allow
+            Action: iot:Publish
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/${TopicRoot}/${DeviceId}/telemetry"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/${TopicRoot}/${DeviceId}/status"
+
+  GrafanaPolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyName: !Sub "gh_${DeviceId}_grafana_policy"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: iot:Connect
+            Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/${DeviceId}-grafana"
+          - Effect: Allow
+            Action: iot:Subscribe
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/${TopicRoot}/${DeviceId}/realtime"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/${TopicRoot}/${DeviceId}/status"
+          - Effect: Allow
+            Action: iot:Receive
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/${TopicRoot}/${DeviceId}/realtime"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/${TopicRoot}/${DeviceId}/status"
+
+  ThingCertAttachment:
+    Type: AWS::IoT::ThingPrincipalAttachment
+    Properties:
+      ThingName: !Ref Thing
+      Principal: !GetAtt DeviceCertificate.Arn
+
+  DevicePolicyAttachment:
+    Type: AWS::IoT::PolicyPrincipalAttachment
+    Properties:
+      PolicyName: !Ref DevicePolicy
+      Principal: !GetAtt DeviceCertificate.Arn
+
+  GrafanaPolicyAttachment:
+    Type: AWS::IoT::PolicyPrincipalAttachment
+    Properties:
+      PolicyName: !Ref GrafanaPolicy
+      Principal: !GetAtt GrafanaCertificate.Arn
+
+  IotRuleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: iot.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: rules
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${RawBucket.Arn}/raw/telemetry/*"
+              - Effect: Allow
+                Action: iot:Publish
+                Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/${TopicRoot}/${DeviceId}/realtime"
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+
+  RawToS3Rule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      RuleName: !Sub "gh_${DeviceId}_raw_to_s3"
+      TopicRulePayload:
+        RuleDisabled: false
+        AwsIotSqlVersion: "2016-03-23"
+        Sql: !Sub "SELECT * FROM '${TopicRoot}/${DeviceId}/telemetry'"
+        Actions:
+          - S3:
+              BucketName: !Ref RawBucket
+              Key: "raw/telemetry/year=${parse_time('yyyy', timestamp())}/month=${parse_time('MM', timestamp())}/day=${parse_time('dd', timestamp())}/${newuuid()}.json"
+              RoleArn: !GetAtt IotRuleRole.Arn
+
+  RealtimeRule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      RuleName: !Sub "gh_${DeviceId}_realtime"
+      TopicRulePayload:
+        RuleDisabled: false
+        AwsIotSqlVersion: "2016-03-23"
+        Sql: !Sub "SELECT * FROM '${TopicRoot}/${DeviceId}/telemetry'"
+        Actions:
+          - Republish:
+              Topic: !Sub "${TopicRoot}/${DeviceId}/realtime"
+              Qos: 0
+              RoleArn: !GetAtt IotRuleRole.Arn
+
+  MetricsRule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      RuleName: !Sub "gh_${DeviceId}_metrics"
+      TopicRulePayload:
+        RuleDisabled: false
+        AwsIotSqlVersion: "2016-03-23"
+        Sql: !Sub "SELECT * FROM '${TopicRoot}/${DeviceId}/telemetry'"
+        Actions:
+          - CloudwatchMetric:
+              MetricName: TEMP_HIGH_STATE
+              MetricNamespace: !Sub "Greenhouse/${DeviceId}"
+              MetricUnit: None
+              MetricValue: "${temp_high}"
+              RoleArn: !GetAtt IotRuleRole.Arn
+          - CloudwatchMetric:
+              MetricName: SOIL_LOW_STATE
+              MetricNamespace: !Sub "Greenhouse/${DeviceId}"
+              MetricUnit: None
+              MetricValue: "${soil_low}"
+              RoleArn: !GetAtt IotRuleRole.Arn
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "gh-${DeviceId}-alerts"
+
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  TempHighAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "gh_${DeviceId}_TEMP_HIGH"
+      AlarmDescription: "Pi-managed hysteresis state: set at >=27 C, clear at <=25 C."
+      Namespace: !Sub "Greenhouse/${DeviceId}"
+      MetricName: TEMP_HIGH_STATE
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0.5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  SoilLowAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "gh_${DeviceId}_SOIL_LOW"
+      AlarmDescription: "Pi-managed hysteresis state: set below 25%, clear at >=30%."
+      Namespace: !Sub "Greenhouse/${DeviceId}"
+      MetricName: SOIL_LOW_STATE
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0.5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  GlueRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: glue.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: data-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:ListBucket]
+                Resource: [!GetAtt RawBucket.Arn, !Sub "${RawBucket.Arn}/*"]
+              - Effect: Allow
+                Action:
+                  [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket]
+                Resource:
+                  [!GetAtt CuratedBucket.Arn, !Sub "${CuratedBucket.Arn}/*"]
+
+  GlueScript:
+    Type: Custom::File
+    Properties:
+      ServiceToken: !GetAtt SetupFunction.Arn
+      Action: File
+      DeviceId: !Ref DeviceId
+      Bucket: !Ref CuratedBucket
+      Key: scripts/curate_telemetry.py
+      Body: |
+        import sys
+        from awsglue.utils import getResolvedOptions
+        from awsglue.context import GlueContext
+        from awsglue.job import Job
+        from pyspark.context import SparkContext
+        from pyspark.sql import functions as F
+
+        args = getResolvedOptions(sys.argv, ["JOB_NAME", "RAW_PATH", "CURATED_PATH"])
+        sc = SparkContext()
+        glue = GlueContext(sc)
+        spark = glue.spark_session
+        spark.conf.set("spark.sql.session.timeZone", "UTC")
+        spark.conf.set("spark.sql.parquet.outputTimestampType", "TIMESTAMP_MILLIS")
+        spark.conf.set("spark.sql.sources.partitionColumnTypeInference.enabled", "false")
+        job = Job(glue)
+        job.init(args["JOB_NAME"], args)
+
+        # Must match the JSON payload published by the Pi.
+        # temp_high and soil_low are numeric state flags (0 or 1), calculated
+        # on the Pi using the assignment hysteresis thresholds:
+        # temp_high: set at >=27 C, clear at <=25 C
+        # soil_low: set at <25%, clear at >=30%
+        SCHEMA = {
+            "device_id": "string",
+            "ts": "bigint",
+            "temperature": "double",
+            "soil_moisture": "double",
+            "outdoor_temp": "double",
+            "pump_s": "int",
+            "fan_s": "int",
+            "pump_reason": "string",
+            "fan_reason": "string",
+            "temp_high": "int",
+            "soil_low": "int",
+        }
+        GLUE_TYPES = {"string": "string", "bigint": "long", "double": "double", "int": "int"}
+
+        # Bookmarked read: each run only sees raw files it has not processed yet.
+        dyf = glue.create_dynamic_frame.from_options(
+            connection_type="s3",
+            connection_options={"paths": [args["RAW_PATH"]], "recurse": True},
+            format="json",
+            transformation_ctx="raw_src",
+        )
+
+        if dyf.count() > 0:
+            present = set(dyf.toDF().columns)
+            dyf = dyf.resolveChoice(
+                specs=[(c, "cast:" + GLUE_TYPES[t]) for c, t in SCHEMA.items() if c in present]
+            )
+            df = dyf.toDF()
+            for c, t in SCHEMA.items():
+                if c in df.columns:
+                    df = df.withColumn(c, F.col(c).cast(t))
+                else:
+                    df = df.withColumn(c, F.lit(None).cast(t))
+            df = df.dropna(subset=["device_id", "ts"])
+
+            # ts may be epoch seconds or milliseconds
+            secs = F.when(F.col("ts") > 100000000000, F.col("ts") / 1000).otherwise(F.col("ts"))
+            df = df.withColumn("event_time", secs.cast("timestamp"))
+            df = df.select(*SCHEMA.keys(), "event_time")
+
+            # Deduplicate on (device_id, ts): within this batch, then against curated data
+            df = df.dropDuplicates(["device_id", "ts"])
+            try:
+                seen = spark.read.parquet(args["CURATED_PATH"]).select("device_id", "ts").distinct()
+                df = df.join(seen, ["device_id", "ts"], "left_anti")
+            except Exception as e:
+                print("No curated data yet (first run):", e)
+
+            df = (
+                df.withColumn("year", F.date_format("event_time", "yyyy"))
+                  .withColumn("month", F.date_format("event_time", "MM"))
+                  .withColumn("day", F.date_format("event_time", "dd"))
+            )
+            (df.write.mode("append")
+               .partitionBy("year", "month", "day")
+               .parquet(args["CURATED_PATH"]))
+        else:
+            print("No new raw files to process.")
+
+        job.commit()
+
+  GlueJob:
+    Type: AWS::Glue::Job
+    DependsOn: GlueScript
+    Properties:
+      Name: !Sub "gh-${DeviceId}-curate"
+      Role: !GetAtt GlueRole.Arn
+      GlueVersion: "4.0"
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+      Timeout: 10
+      MaxRetries: 0
+      ExecutionProperty: { MaxConcurrentRuns: 1 }
+      Command:
+        Name: glueetl
+        PythonVersion: "3"
+        ScriptLocation: !Sub "s3://${CuratedBucket}/scripts/curate_telemetry.py"
+      DefaultArguments:
+        "--job-bookmark-option": job-bookmark-enable
+        "--RAW_PATH": !Sub "s3://${RawBucket}/raw/telemetry/"
+        "--CURATED_PATH": !Sub "s3://${CuratedBucket}/curated/telemetry/"
+        "--enable-metrics": "true"
+        "--enable-continuous-cloudwatch-log": "true"
+
+  NightlyTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: !Sub "gh-${DeviceId}-nightly"
+      Type: SCHEDULED
+      Schedule: !Ref NightlyCron
+      StartOnCreation: !If [ScheduleOn, true, false]
+      Actions:
+        - JobName: !Ref GlueJob
+
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub "gh_${DeviceId}"
+
+  CuratedTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: curated_telemetry
+        TableType: EXTERNAL_TABLE
+        Parameters: { classification: parquet }
+        PartitionKeys:
+          - { Name: year, Type: string }
+          - { Name: month, Type: string }
+          - { Name: day, Type: string }
+        StorageDescriptor:
+          Location: !Sub "s3://${CuratedBucket}/curated/telemetry/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - { Name: device_id, Type: string }
+            - { Name: ts, Type: bigint }
+            - { Name: temperature, Type: double }
+            - { Name: soil_moisture, Type: double }
+            - { Name: outdoor_temp, Type: double }
+            - { Name: pump_s, Type: int }
+            - { Name: fan_s, Type: int }
+            - { Name: pump_reason, Type: string }
+            - { Name: fan_reason, Type: string }
+            - { Name: temp_high, Type: int }
+            - { Name: soil_low, Type: int }
+            - { Name: event_time, Type: timestamp }
+
+  AthenaWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub "gh_${DeviceId}"
+      State: ENABLED
+      RecursiveDeleteOption: true
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        ResultConfiguration:
+          OutputLocation: !Sub "s3://${AthenaBucket}/results/"
+
+  QueryRepair:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: !Sub "gh_${DeviceId} - 1 load new partitions"
+      Description: Run once after each Glue job run.
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref AthenaWorkGroup
+      QueryString: MSCK REPAIR TABLE curated_telemetry
+
+  QueryCompleteness:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: !Sub "gh_${DeviceId} - 2 messages per day vs 17280"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref AthenaWorkGroup
+      QueryString: |
+        SELECT year, month, day,
+               count(*) AS messages,
+               round(100.0 * count(*) / 17280, 1) AS completeness_pct
+        FROM curated_telemetry
+        GROUP BY year, month, day
+        ORDER BY year, month, day
+
+  QueryHourly:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: !Sub "gh_${DeviceId} - 3 hourly averages"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref AthenaWorkGroup
+      QueryString: |
+        SELECT date_trunc('hour', event_time) AS hour,
+               avg(temperature) AS avg_temp_c,
+               avg(soil_moisture) AS avg_soil_pct,
+               sum(pump_s) AS pump_seconds,
+               sum(fan_s) AS fan_seconds
+        FROM curated_telemetry
+        GROUP BY 1
+        ORDER BY 1
+
+  GrafanaAdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: !Sub "Grafana admin password for ${DeviceId}"
+      SecretString: !Ref GrafanaAdminPassword
+
+  GrafanaViewerSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: HasViewer
+    Properties:
+      Description: !Sub "Grafana teacher (Viewer) password for ${DeviceId}"
+      SecretString: !Ref TeacherViewerPassword
+
+  GrafanaInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: grafana
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref GrafanaAdminSecret
+                  - !If [
+                      HasViewer,
+                      !Ref GrafanaViewerSecret,
+                      !Ref GrafanaAdminSecret,
+                    ]
+                  - !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gh/${DeviceId}/grafana-cert-*"
+              - Effect: Allow
+                Action:
+                  - athena:GetWorkGroup
+                  - athena:StartQueryExecution
+                  - athena:StopQueryExecution
+                  - athena:GetQueryExecution
+                  - athena:GetQueryResults
+                  - athena:ListWorkGroups
+                  - athena:ListDataCatalogs
+                  - athena:ListDatabases
+                  - athena:ListTableMetadata
+                  - athena:GetDataCatalog
+                  - athena:GetDatabase
+                  - athena:GetTableMetadata
+                  - glue:GetDatabase
+                  - glue:GetDatabases
+                  - glue:GetTable
+                  - glue:GetTables
+                  - glue:GetPartition
+                  - glue:GetPartitions
+                  - glue:BatchGetPartition
+                Resource: "*"
+              - Effect: Allow
+                Action: [s3:GetObject, s3:ListBucket, s3:GetBucketLocation]
+                Resource:
+                  [!GetAtt CuratedBucket.Arn, !Sub "${CuratedBucket.Arn}/*"]
+              - Effect: Allow
+                Action:
+                  [
+                    s3:GetObject,
+                    s3:PutObject,
+                    s3:ListBucket,
+                    s3:GetBucketLocation,
+                    s3:AbortMultipartUpload,
+                  ]
+                Resource:
+                  [!GetAtt AthenaBucket.Arn, !Sub "${AthenaBucket.Arn}/*"]
+
+  GrafanaInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref GrafanaInstanceRole]
+
+  GrafanaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "Grafana for ${DeviceId}: only 3000 and 22"
+      SecurityGroupIngress:
+        - {
+            IpProtocol: tcp,
+            FromPort: 3000,
+            ToPort: 3000,
+            CidrIp: !Ref GrafanaCidr,
+          }
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref SshCidr }
+
+  GrafanaInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: [GrafanaCertificate, GrafanaInstanceRole]
+    Properties:
+      ImageId: !Ref LatestAl2023Ami
+      InstanceType: !Ref InstanceType
+      KeyName: !If [HasKey, !Ref KeyName, !Ref "AWS::NoValue"]
+      IamInstanceProfile: !Ref GrafanaInstanceProfile
+      SecurityGroupIds: [!GetAtt GrafanaSecurityGroup.GroupId]
+      MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true }
+      Tags:
+        - { Key: Name, Value: !Sub "gh-${DeviceId}-grafana" }
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            # No "set -x" on purpose: it would write the admin password to the log.
+            set -euo pipefail
+            exec > >(tee /var/log/grafana-bootstrap.log) 2>&1
+            REGION=${AWS::Region}
+
+            cat > /etc/yum.repos.d/grafana.repo <<'REPO'
+            [grafana]
+            name=grafana
+            baseurl=https://rpm.grafana.com
+            repo_gpgcheck=1
+            enabled=1
+            gpgcheck=1
+            gpgkey=https://rpm.grafana.com/gpg.key
+            sslverify=1
+            sslcacert=/etc/pki/tls/certs/ca-bundle.crt
+            REPO
+            dnf install -y grafana jq
+
+            # Plugins (GR-02)
+            for P in grafana-mqtt-datasource grafana-athena-datasource speakyourcode-button-panel; do
+              grafana cli --homepath /usr/share/grafana --pluginsDir /var/lib/grafana/plugins plugins install "$P" \
+                || echo "WARNING: plugin $P failed to install"
+            done
+            chown -R grafana:grafana /var/lib/grafana
+
+            # Secrets: never in UserData, never in the repo (GR-03)
+            APW=$(aws secretsmanager get-secret-value --region $REGION --secret-id ${GrafanaAdminSecret} --query SecretString --output text)
+            aws secretsmanager get-secret-value --region $REGION --secret-id gh/${DeviceId}/grafana-cert --query SecretString --output text > /tmp/gcert.json
+            curl -sf https://www.amazontrust.com/repository/AmazonRootCA1.pem -o /tmp/ca.pem
+
+            cat >> /etc/sysconfig/grafana-server <<EOF
+            GF_SECURITY_ADMIN_USER=admin
+            GF_SECURITY_ADMIN_PASSWORD="$APW"
+            GF_USERS_ALLOW_SIGN_UP=false
+            GF_AUTH_ANONYMOUS_ENABLED=false
+            GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=speakyourcode-button-panel
+            EOF
+
+            # Data sources: MQTT (own client certificate) and Athena (instance role)
+            ind() { sed 's/^/        /'; }
+            CA=$(ind < /tmp/ca.pem)
+            CERT=$(jq -r .certificatePem /tmp/gcert.json | ind)
+            KEY=$(jq -r .privateKey /tmp/gcert.json | ind)
+            cat > /etc/grafana/provisioning/datasources/greenhouse.yaml <<EOF
+            apiVersion: 1
+            datasources:
+              - name: MQTT
+                uid: gh-mqtt
+                type: grafana-mqtt-datasource
+                access: proxy
+                jsonData:
+                  uri: ssl://${IotEndpoint.Address}:8883
+                  clientID: ${DeviceId}-grafana
+                  tlsAuth: true
+                  tlsAuthWithCACert: true
+                secureJsonData:
+                  tlsCACert: |
+            $CA
+                  tlsClientCert: |
+            $CERT
+                  tlsClientKey: |
+            $KEY
+              - name: Athena
+                uid: gh-athena
+                type: grafana-athena-datasource
+                jsonData:
+                  authType: default
+                  defaultRegion: ${AWS::Region}
+                  catalog: AwsDataCatalog
+                  database: ${GlueDatabase}
+                  workgroup: ${AthenaWorkGroup}
+            EOF
+            chown root:grafana /etc/grafana/provisioning/datasources/greenhouse.yaml
+            chmod 640 /etc/grafana/provisioning/datasources/greenhouse.yaml
+            rm -f /tmp/gcert.json /tmp/ca.pem
+
+            systemctl daemon-reload
+            systemctl enable --now grafana-server
+
+            # Optional Viewer account for the teacher (GR-03)
+            VIEWER_SECRET='${ViewerSecretId}'
+            if [ "$VIEWER_SECRET" != "none" ]; then
+              for i in $(seq 1 30); do curl -sf http://localhost:3000/api/health && break; sleep 5; done
+              VPW=$(aws secretsmanager get-secret-value --region $REGION --secret-id "$VIEWER_SECRET" --query SecretString --output text)
+              curl -sf -u "admin:$APW" -H "Content-Type: application/json" -X POST http://localhost:3000/api/admin/users \
+                -d "{\"name\":\"Teacher\",\"login\":\"teacher\",\"password\":\"$VPW\",\"role\":\"Viewer\"}"
+            fi
+          - ViewerSecretId: !If [HasViewer, !Ref GrafanaViewerSecret, none]
+
+  GrafanaEip:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - { Key: Name, Value: !Sub "gh-${DeviceId}-grafana" }
+
+  GrafanaEipAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt GrafanaEip.AllocationId
+      InstanceId: !Ref GrafanaInstance
+
+Outputs:
+  DeviceId:
+    Value: !Ref DeviceId
+  IotEndpoint:
+    Description: MQTT endpoint (TLS on 8883).
+    Value: !GetAtt IotEndpoint.Address
+  TelemetryTopic:
+    Value: !Sub "${TopicRoot}/${DeviceId}/telemetry"
+  StatusTopic:
+    Value: !Sub "${TopicRoot}/${DeviceId}/status"
+  RealtimeTopic:
+    Value: !Sub "${TopicRoot}/${DeviceId}/realtime"
+  DeviceCertificateSecret:
+    Description: Secrets Manager secret with the device certificate and private key (JSON).
+    Value: !Sub "gh/${DeviceId}/device-cert"
+  GetDeviceCredentialsCommand:
+    Value: !Sub >-
+      aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id gh/${DeviceId}/device-cert
+      --query SecretString --output text
+  GrafanaUrl:
+    Value: !Sub "http://${GrafanaEip.PublicIp}:3000"
+  RawBucket:
+    Value: !Ref RawBucket
+  CuratedBucket:
+    Value: !Ref CuratedBucket
+  AthenaBucket:
+    Value: !Ref AthenaBucket
+  GlueJobName:
+    Value: !Ref GlueJob
+  AthenaWorkGroup:
+    Value: !Ref AthenaWorkGroup
+  AthenaDatabase:
+    Value: !Ref GlueDatabase
+  AlertTopicArn:
+    Value: !Ref AlertTopic
