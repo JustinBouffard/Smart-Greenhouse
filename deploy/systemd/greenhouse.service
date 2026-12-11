@@ -1,0 +1,25 @@
+[Unit]
+Description=Smart Greenhouse edge controller
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=greenhouse
+Group=greenhouse
+SupplementaryGroups=gpio spi
+RuntimeDirectory=greenhouse
+WorkingDirectory=/run/greenhouse
+EnvironmentFile=/etc/greenhouse/greenhouse.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/greenhouse/app
+ExecStart=/opt/greenhouse/venv/bin/python -m edge.greenhouse
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
