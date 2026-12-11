@@ -30,7 +30,11 @@ class SettingsTests(unittest.TestCase):
         settings = Settings.from_env(self.environ)
         self.assertEqual(settings.device_id, "device_01")
         self.assertEqual(settings.aws_port, 8883)
-        self.assertEqual(settings.telemetry_topic, "grafana/device_01/telemetry")
+        self.assertEqual(settings.telemetry_topic, "greenHouse/device_01/telemetry")
+        self.assertEqual(
+            Settings.from_env({**self.environ, "TOPIC": "greenHouse"}).telemetry_topic,
+            "greenHouse/device_01/telemetry",
+        )
 
     def test_missing_required_secrets_are_reported(self):
         with self.assertRaisesRegex(ValueError, "AWS_HOST"):

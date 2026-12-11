@@ -78,7 +78,7 @@ class Settings:
 
         settings = cls(
             device_id=env.get("DEVICE_ID", "device_01").strip(),
-            topic=env.get("TOPIC", "grafana").strip(),
+            topic=env.get("TOPIC", "greenHouse").strip(),
             aws_host=required("AWS_HOST"),
             aws_port=int(number("AWS_PORT", "8883", int)),
             aws_root_ca=env.get("AWS_ROOT_CA", "/etc/greenhouse/certs/rootCA.pem"),

@@ -30,7 +30,7 @@ Parameters:
     ConstraintDescription: 3-20 lowercase letters, digits or underscores.
   TopicRoot:
     Type: String
-    Default: grafana
+    Default: greenHouse
     AllowedPattern: "^[A-Za-z0-9_-]+$"
     Description: MQTT topic root. Topics become <TopicRoot>/<DeviceId>/telemetry, status and realtime.
   GrafanaAdminPassword:

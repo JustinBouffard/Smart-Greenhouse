@@ -9,6 +9,7 @@ A Raspberry Pi measures temperature and soil moisture, controls a water pump and
 - Set repository visibility according to course requirements and invite the instructor as a collaborator from day one.
 - Use Git Flow: `main` for stable releases, `develop` for integration, and `feature/*` for work.
 - Merge feature work to `develop` through pull requests approved by a teammate. Do not push directly to `develop`.
+- For the D3 release, merge the release work to `main` through a `release/*` pull request and tag the accepted release commit `D3`.
 - Every teammate should make meaningful, attributable contributions.
 
 ## Solution Overview
@@ -18,6 +19,29 @@ The controller samples sensors every five seconds, converts readings to temperat
 ![Greenhouse architecture](images/Architecture%20diagram.png)
 
 ## Components
+
+### Estimated hardware inventory
+
+Planning estimates only; prices are approximate Canadian dollars and are not
+receipts. Replace them with actual purchase prices before submitting.
+
+| Item | Quantity | Estimated CAD | Notes |
+|---|---:|---:|---|
+| Raspberry Pi 5 (4 GB) | 1 | $90–$120 | Controller |
+| microSD card and power supply for Pi | 1 each | $25–$45 | Use a supply rated for the Pi |
+| MCP3008 ADC and breadboard/jumper wires | 1 each | $10–$25 | Analog input and prototyping |
+| Thermistor module | 1 | $5–$15 | Temperature input |
+| Soil-moisture probe | 1 | $5–$15 | Relative wetness; calibrate in the assembled soil |
+| 5 V relay module | 1 | $8–$15 | Switches externally powered loads |
+| Water pump and tubing | 1 each | $11–$23 | Pump supply must match its rating |
+| DC fan | 1 | $5–$15 | Fan supply must match its rating |
+| Separate 5 V DC motor (if used) | 1 | $5–$15 | Include only if distinct from the fan and pump |
+| Motor power adapter(s) | 1–2 | $10–$30 | Sized for motor startup current |
+| Enclosure, reservoir, soil/plant, mounting | 1 set | $15–$45 | Reused/recycled materials may reduce cost |
+
+Estimated total: **$189–$363 CAD**, including a separate motor; subtract
+$5–$15 if the listed DC motor is not a separate component.
+Record actual prices and any additional items used for the final build.
 
 ### Hardware
 
@@ -102,18 +126,21 @@ AWS_ROOT_CA=/etc/greenhouse/certs/rootCA.pem
 AWS_CLIENT_CERT=/etc/greenhouse/certs/device.crt
 AWS_PRIVATE_KEY=/etc/greenhouse/certs/device.key
 DEVICE_ID=device_01
-TOPIC=grafana
+TOPIC=greenHouse
 AWS_PORT=8883
 API_HOST=127.0.0.1
 API_PORT=8080
 ```
 
 Run manually with `python -m edge.greenhouse`. Optional sensor, GPIO, alarm, and threshold settings are in `edge/greenhouse/settings.py`.
-These are environment variables: `config-demo.py` is not read by the service.
+These are environment variables: `config-demo.py` is an example, not read by
+the service.
 For the supplied setup, use the provided endpoint and certificate file paths in
 the corresponding variables. The MQTT client ID is always `DEVICE_ID`, not the
-old `CLIENT_ID`; the default publish topic is `grafana/device_01/telemetry`.
-The certificate must have an IoT policy allowing that exact client ID and topic.
+old `CLIENT_ID`; this publishes to `greenHouse/device_01/telemetry`.
+`greenHouse/+/telemetry` is the subscriber filter, not a publish topic; `+`
+matches the device-ID segment. MQTT topics are case-sensitive. The device
+certificate policy and IoT rules must use the same topic root.
 
 The installed systemd unit defaults to `/etc/greenhouse/greenhouse.env`. To
 use a `greenhouse.env` in the repository root instead, keep it private
@@ -173,6 +200,17 @@ sudo journalctl -u greenhouse.service -f
 
 Validate calibration against the assembled sensors. Soil percentage is relative to the configured dry and wet ADC points, not volumetric water content.
 
+For the currently tested Pi, the ignored local `greenhouse.env` contains
+`THERMISTOR_SH_A=0.0008512041972579985`,
+`SOIL_DRY_VALUE=0.9975562072`, and `SOIL_WET_VALUE=0.1612903226`. These are
+provisional field values, not the defaults above: the thermistor coefficient
+was adjusted at one point (reported 6°C against a 20°C classroom reference),
+and the replacement moisture probe was measured in air (median 1020.5/1023)
+and water (median 165/1023). Its air reading varied between 1007 and 1023.
+The moisture scale is therefore only relative; calibrate in dry and saturated
+soil before using it as a soil-moisture percentage. These measurements do not
+prove accuracy across a temperature range or soil types.
+
 - Soil below 25%: pump 3 seconds. Soil from 25% to below 50%: pump 1 second. At 50% or above: no watering.
 - A pump request below 50% soil moisture is suppressed during the 60-second cooldown.
 - Below 24 C: fan off. From 24 C to below 28 C: fan 2 seconds. At 28 C or above: fan 3 seconds.
@@ -209,7 +247,9 @@ template.
 1. In AWS CloudFormation, create a stack using `greenhouse-stack.yaml` in the
    desired region. Enter the printed `DeviceId` (for this unit `device_01`),
    a unique non-default Grafana admin password (at least 12 characters), and
-   your public IP `/32` for `GrafanaCidr`. Leave `TopicRoot` as `grafana`.
+   your public IP `/32` for `GrafanaCidr`. Leave `TopicRoot` as `greenHouse`
+   for this device. The device publishes to `greenHouse/device_01/telemetry`;
+   Grafana subscribes to the separate realtime topic.
    A default VPC, an EC2-capable region and outbound internet access are required.
    Acknowledge IAM resource creation. Restrict SSH to your own IP or use Session
    Manager. Do not put passwords in the repository or shell history. The stack
@@ -230,17 +270,20 @@ template.
    attaching a restrictive policy does not override permissions granted by an
    additional permissive one.
 3. Set `AWS_HOST` to the stack's `IotEndpoint` output, start the Pi service,
-   and subscribe in the IoT MQTT test client to `grafana/device_01/telemetry`.
+   and subscribe in the IoT MQTT test client to
+   `greenHouse/+/telemetry` (or the concrete topic
+   `greenHouse/device_01/telemetry`). Ensure the attached device policy permits
+   the concrete topic before restarting the service.
    Confirm readings and decisions approximately every five seconds and client
    ID `device_01`. The device policy permits publishing only its telemetry and
    status topics. The separate Grafana policy permits connecting as
    `device_01-grafana` and subscribing/receiving only realtime and status;
    it does not permit publishing.
 4. The enabled rules `gh_device_01_raw_to_s3` and `gh_device_01_realtime`
-   both use `SELECT * FROM 'grafana/device_01/telemetry'`. The first stores
+   both use `SELECT * FROM 'greenHouse/device_01/telemetry'`. The first stores
    unique JSON objects under `raw/telemetry/year=YYYY/month=MM/day=DD/` in
    the `RawBucket` output; the second republishes to
-   `grafana/device_01/realtime`. The `CuratedBucket` holds Parquet and the
+   `greenHouse/device_01/realtime`. The `CuratedBucket` holds Parquet and the
    job script; `AthenaBucket` holds query results. All three have all four
    S3 Block Public Access settings enabled.
 5. In Glue, run the job named by `GlueJobName` on demand and confirm success.
@@ -263,8 +306,25 @@ template.
    installed MQTT, Athena and button plugins. EC2 creation does not guarantee
    bootstrap success: inspect `/var/log/grafana-bootstrap.log` and the Grafana
    service logs via Session Manager if needed. The URL uses HTTP; use a secure
-   tunnel or add HTTPS before using it over an untrusted network. Create and
-   verify dashboard panels; the template does not provision a dashboard.
+   tunnel or add HTTPS before using it over an untrusted network.
+   [Provisioning YAML](cloud/grafana-dashboard-provider.yaml) and the
+   [dashboard JSON](cloud/greenhouse-dashboard.json) are included. Transfer
+   both files to the EC2 instance (for example, with SSM or SCP), then install
+   them there:
+
+   ```bash
+   sudo install -D -o root -g grafana -m 0640 grafana-dashboard-provider.yaml /etc/grafana/provisioning/dashboards/greenhouse.yaml
+   sudo install -D -o grafana -g grafana -m 0640 greenhouse-dashboard.json /var/lib/grafana/dashboards/greenhouse-dashboard.json
+   sudo systemctl restart grafana-server
+   ```
+
+   Replace `device_01` in the
+   dashboard JSON when using another ID. The live panels use the MQTT
+   `greenHouse/<id>/realtime` topic; history requires curated Athena data.
+   Remote watering is deliberately not wired: the Pi API listens only on
+   localhost and its API key must not be exposed in a dashboard. Outdoor
+   temperature is also not shown because the device does not publish that
+   measurement.
 8. Test the `TEMP_HIGH` and `SOIL_LOW` thresholds safely. Telemetry contains
    numeric hysteresis state flags each cycle and `alarm_events` only on changes.
    CloudWatch alarms aggregate states over a minute and notify SNS on alarm/OK
@@ -272,9 +332,13 @@ template.
    to `INSUFFICIENT_DATA`. Confirm the optional SNS email subscription.
 
 The images below are existing project evidence, not proof that a newly deployed
-stack or a particular nightly run succeeded. Capture fresh, dated screenshots
-for the rules, policies, all bucket settings and objects, successful Glue run and
-schedule, Athena results, alarms, and Grafana once verified; redact credentials.
+stack or a particular nightly run succeeded. In particular, the repository does
+not yet include a dated screenshot of all three buckets' Block Public Access
+settings or evidence of three successful nightly Glue runs. Capture fresh,
+dated screenshots for the rules, policies, all bucket settings and objects,
+successful Glue runs and schedule, Athena results, alarms, and Grafana once
+verified; redact credentials. Do not label screenshots as live/current unless
+they were captured from the deployed stack.
 
 ![IoT rules](aws_screenshots/iot-rules.png)
 ![IoT policies](aws_screenshots/iot-policies.png)
@@ -291,6 +355,12 @@ schedule, Athena results, alarms, and Grafana once verified; redact credentials.
 Add dated evidence of actual sensor readings, relay/pump/fan operation, and API responses after testing. Redact keys and certificates. The following dashboard image is a mockup, not live telemetry:
 
 ![Grafana dashboard mockup](images/Grafana%20Dashboard%20Mock%20Up.png)
+
+The provisioned dashboard definition is [cloud/greenhouse-dashboard.json](cloud/greenhouse-dashboard.json);
+it is a configuration file, not a screenshot of a running dashboard. The
+dashboard currently has no working remote-water button and does not display
+outdoor temperature because the device does not publish an outdoor sensor
+reading.
 
 ## Troubleshooting and limitations
 
