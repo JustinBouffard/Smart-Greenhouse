@@ -15,6 +15,9 @@ class AlarmMonitor:
         self._soil_low_clear_pct = soil_low_clear_pct
         self._active = {"TEMP_HIGH": False, "SOIL_LOW": False}
 
+    def is_active(self, name: str) -> bool:
+        return self._active[name]
+
     def update(
         self,
         temperature_c: float,

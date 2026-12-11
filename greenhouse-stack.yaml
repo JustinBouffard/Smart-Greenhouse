@@ -20,17 +20,18 @@ Metadata:
             GrafanaCidr,
           ]
       - Label: { default: Pipeline and alerts }
-        Parameters: [ScheduleEnabled, NightlyCron, AlertEmail]
+        Parameters: [NightlyCron, AlertEmail]
 
 Parameters:
   DeviceId:
     Type: String
-    Description: Printed Device ID from the box (lowercase letters and digits only, e.g. gh042).
-    AllowedPattern: "^[a-z0-9]{3,20}$"
-    ConstraintDescription: 3-20 lowercase letters/digits (no hyphens or underscores).
+    Description: Printed Device ID from the box (lowercase letters, digits and underscores).
+    AllowedPattern: "^[a-z0-9_]{3,20}$"
+    ConstraintDescription: 3-20 lowercase letters, digits or underscores.
   TopicRoot:
     Type: String
-    Default: greenhouse
+    Default: grafana
+    AllowedPattern: "^[A-Za-z0-9_-]+$"
     Description: MQTT topic root. Topics become <TopicRoot>/<DeviceId>/telemetry, status and realtime.
   GrafanaAdminPassword:
     Type: String
@@ -65,11 +66,6 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional email for TEMP_HIGH / SOIL_LOW notifications (confirm the subscription email).
-  ScheduleEnabled:
-    Type: String
-    Default: "true"
-    AllowedValues: ["true", "false"]
-    Description: Keep "false" (on demand) until 3 days before the demo, then update the stack with "true".
   NightlyCron:
     Type: String
     Default: cron(0 5 * * ? *)
@@ -84,35 +80,43 @@ Conditions:
   HasKey: !Not [!Equals [!Ref KeyName, ""]]
   HasViewer: !Not [!Equals [!Ref TeacherViewerPassword, ""]]
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
-  ScheduleOn: !Equals [!Ref ScheduleEnabled, "true"]
 
 Resources:
   RawBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub "gh-${DeviceId}-raw-${AWS::AccountId}"
-      PublicAccessBlockConfiguration: &bpa
+      PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
-      BucketEncryption: &enc
+      BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
 
   CuratedBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub "gh-${DeviceId}-curated-${AWS::AccountId}"
-      PublicAccessBlockConfiguration: *bpa
-      BucketEncryption: *enc
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
 
   AthenaBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub "gh-${DeviceId}-athena-${AWS::AccountId}"
-      PublicAccessBlockConfiguration: *bpa
-      BucketEncryption: *enc
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
       LifecycleConfiguration:
         Rules:
           - Id: ExpireQueryResults
@@ -175,12 +179,17 @@ Resources:
                       iot = boto3.client("iot"); sm = boto3.client("secretsmanager")
                       if t == "Create":
                           r = iot.create_keys_and_certificate(setAsActive=True)
-                          sm.create_secret(Name=p["SecretName"], SecretString=json.dumps({
-                              "certificatePem": r["certificatePem"],
-                              "privateKey": r["keyPair"]["PrivateKey"],
-                              "certificateArn": r["certificateArn"]}))
+                          try:
+                              sm.create_secret(Name=p["SecretName"], SecretString=json.dumps({
+                                  "certificatePem": r["certificatePem"],
+                                  "privateKey": r["keyPair"]["PrivateKey"],
+                                  "certificateArn": r["certificateArn"]}))
+                          except Exception:
+                              iot.update_certificate(certificateId=r["certificateId"], newStatus="INACTIVE")
+                              iot.delete_certificate(certificateId=r["certificateId"], forceDelete=True)
+                              raise
                           pid = r["certificateId"]
-                      elif t == "Delete":
+                      elif t == "Delete" and not pid.startswith("Cert-"):
                           iot.update_certificate(certificateId=pid, newStatus="INACTIVE")
                           iot.delete_certificate(certificateId=pid, forceDelete=True)
                           sm.delete_secret(SecretId=p["SecretName"], ForceDeleteWithoutRecovery=True)
@@ -195,8 +204,7 @@ Resources:
                       pid = p["Key"]
                   cfnresponse.send(event, context, cfnresponse.SUCCESS, data, pid)
               except Exception as ex:
-                  ok = cfnresponse.SUCCESS if t == "Delete" else cfnresponse.FAILED
-                  cfnresponse.send(event, context, ok, {}, pid, reason=str(ex))
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {}, pid, reason=str(ex))
 
   IotEndpoint:
     Type: Custom::IotEndpoint
@@ -380,7 +388,7 @@ Resources:
       EvaluationPeriods: 1
       Threshold: 0.5
       ComparisonOperator: GreaterThanThreshold
-      TreatMissingData: notBreaching
+      TreatMissingData: missing
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
@@ -396,7 +404,7 @@ Resources:
       EvaluationPeriods: 1
       Threshold: 0.5
       ComparisonOperator: GreaterThanThreshold
-      TreatMissingData: notBreaching
+      TreatMissingData: missing
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
@@ -459,11 +467,10 @@ Resources:
         SCHEMA = {
             "device_id": "string",
             "ts": "bigint",
-            "temperature": "double",
-            "soil_moisture": "double",
-            "outdoor_temp": "double",
-            "pump_s": "int",
-            "fan_s": "int",
+            "temperature_c": "double",
+            "soil_moisture_pct": "double",
+            "pump_seconds": "int",
+            "fan_seconds": "int",
             "pump_reason": "string",
             "fan_reason": "string",
             "temp_high": "int",
@@ -490,7 +497,8 @@ Resources:
                     df = df.withColumn(c, F.col(c).cast(t))
                 else:
                     df = df.withColumn(c, F.lit(None).cast(t))
-            df = df.dropna(subset=["device_id", "ts"])
+            if df.filter(F.col("device_id").isNull() | F.col("ts").isNull()).limit(1).count():
+                raise ValueError("Raw telemetry is missing a valid device_id or ts")
 
             # ts may be epoch seconds or milliseconds
             secs = F.when(F.col("ts") > 100000000000, F.col("ts") / 1000).otherwise(F.col("ts"))
@@ -499,11 +507,16 @@ Resources:
 
             # Deduplicate on (device_id, ts): within this batch, then against curated data
             df = df.dropDuplicates(["device_id", "ts"])
-            try:
+            import boto3
+            from urllib.parse import urlparse
+
+            curated = urlparse(args["CURATED_PATH"])
+            objects = boto3.client("s3").list_objects_v2(
+                Bucket=curated.netloc, Prefix=curated.path.lstrip("/"), MaxKeys=1
+            )
+            if objects.get("KeyCount", 0):
                 seen = spark.read.parquet(args["CURATED_PATH"]).select("device_id", "ts").distinct()
                 df = df.join(seen, ["device_id", "ts"], "left_anti")
-            except Exception as e:
-                print("No curated data yet (first run):", e)
 
             df = (
                 df.withColumn("year", F.date_format("event_time", "yyyy"))
@@ -547,7 +560,7 @@ Resources:
       Name: !Sub "gh-${DeviceId}-nightly"
       Type: SCHEDULED
       Schedule: !Ref NightlyCron
-      StartOnCreation: !If [ScheduleOn, true, false]
+      StartOnCreation: true
       Actions:
         - JobName: !Ref GlueJob
 
@@ -580,11 +593,10 @@ Resources:
           Columns:
             - { Name: device_id, Type: string }
             - { Name: ts, Type: bigint }
-            - { Name: temperature, Type: double }
-            - { Name: soil_moisture, Type: double }
-            - { Name: outdoor_temp, Type: double }
-            - { Name: pump_s, Type: int }
-            - { Name: fan_s, Type: int }
+            - { Name: temperature_c, Type: double }
+            - { Name: soil_moisture_pct, Type: double }
+            - { Name: pump_seconds, Type: int }
+            - { Name: fan_seconds, Type: int }
             - { Name: pump_reason, Type: string }
             - { Name: fan_reason, Type: string }
             - { Name: temp_high, Type: int }
@@ -633,10 +645,10 @@ Resources:
       WorkGroup: !Ref AthenaWorkGroup
       QueryString: |
         SELECT date_trunc('hour', event_time) AS hour,
-               avg(temperature) AS avg_temp_c,
-               avg(soil_moisture) AS avg_soil_pct,
-               sum(pump_s) AS pump_seconds,
-               sum(fan_s) AS fan_seconds
+               avg(temperature_c) AS avg_temp_c,
+               avg(soil_moisture_pct) AS avg_soil_pct,
+               sum(pump_seconds) AS pump_seconds,
+               sum(fan_seconds) AS fan_seconds
         FROM curated_telemetry
         GROUP BY 1
         ORDER BY 1
@@ -757,6 +769,7 @@ Resources:
             #!/bin/bash
             # No "set -x" on purpose: it would write the admin password to the log.
             set -euo pipefail
+            umask 077
             exec > >(tee /var/log/grafana-bootstrap.log) 2>&1
             REGION=${AWS::Region}
 
@@ -775,8 +788,7 @@ Resources:
 
             # Plugins (GR-02)
             for P in grafana-mqtt-datasource grafana-athena-datasource speakyourcode-button-panel; do
-              grafana cli --homepath /usr/share/grafana --pluginsDir /var/lib/grafana/plugins plugins install "$P" \
-                || echo "WARNING: plugin $P failed to install"
+              grafana cli --homepath /usr/share/grafana --pluginsDir /var/lib/grafana/plugins plugins install "$P"
             done
             chown -R grafana:grafana /var/lib/grafana
 

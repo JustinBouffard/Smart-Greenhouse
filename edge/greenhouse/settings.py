@@ -47,6 +47,10 @@ class Settings:
     soil_low_raise_pct: float
     soil_low_clear_pct: float
 
+    @property
+    def telemetry_topic(self) -> str:
+        return f"{self.topic}/{self.device_id}/telemetry"
+
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "Settings":
         env = os.environ if environ is None else environ
@@ -74,7 +78,7 @@ class Settings:
 
         settings = cls(
             device_id=env.get("DEVICE_ID", "device_01").strip(),
-            topic=env.get("TOPIC", "grafana/sensor_data").strip(),
+            topic=env.get("TOPIC", "grafana").strip(),
             aws_host=required("AWS_HOST"),
             aws_port=int(number("AWS_PORT", "8883", int)),
             aws_root_ca=env.get("AWS_ROOT_CA", "/etc/greenhouse/certs/rootCA.pem"),

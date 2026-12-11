@@ -74,12 +74,16 @@ def build_reading(
         decisions["fan_seconds"] = 0
         decisions["fan_reason"] = "ACTUATOR_BUSY"
 
+    timestamp = datetime.now(timezone.utc)
     reading: dict[str, object] = {
         "device_id": settings.device_id,
-        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "timestamp": timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ts": int(timestamp.timestamp()),
         "temperature_c": round(temperature, 1),
         "soil_moisture_pct": round(soil_pct, 1),
         **decisions,
+        "temp_high": int(alarms.is_active("TEMP_HIGH")),
+        "soil_low": int(alarms.is_active("SOIL_LOW")),
         "alarm_events": alarm_events,
     }
     return reading, last_pump_at
@@ -156,7 +160,7 @@ def main() -> None:
                 cycle_start,
             )
             payload = json.dumps(reading)
-            mqtt_client.publish(f"{settings.topic}/{settings.device_id}", payload, QoS=1)
+            mqtt_client.publish(settings.telemetry_topic, payload, QoS=1)
             LOGGER.info("Published telemetry: %s", payload)
             remaining = settings.cycle_interval_s - (monotonic() - cycle_start)
             if remaining > 0:

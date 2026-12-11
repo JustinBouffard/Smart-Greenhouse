@@ -42,14 +42,33 @@ BCM numbering is used. Confirm module pin labels before applying power.
 
 | Signal                   | Connection                    |
 | ------------------------ | ----------------------------- |
-| MCP3008 VDD/VREF         | 3.3 V                         |
-| MCP3008 AGND/DGND        | Ground                        |
-| MCP3008 CLK/DOUT/DIN/CS  | GPIO11/GPIO9/GPIO10/GPIO8     |
-| Thermistor / soil sensor | MCP3008 channel 0 / channel 1 |
-| Pump relay               | GPIO4, active low             |
-| Fan relay                | GPIO27, active high           |
+| MCP3008 VDD (16), VREF (15) | Pi 3.3 V, physical pin 1 or 17 |
+| MCP3008 AGND (14), DGND (9) | Pi ground, e.g. physical pin 6 |
+| MCP3008 CLK (13) | Pi GPIO11/SCLK, physical pin 23 |
+| MCP3008 DOUT (12) | Pi GPIO9/MISO, physical pin 21 |
+| MCP3008 DIN (11) | Pi GPIO10/MOSI, physical pin 19 |
+| MCP3008 CS/SHDN (10) | Pi GPIO8/CE0, physical pin 24 |
+| Thermistor analog output | MCP3008 CH0, pin 1 |
+| Soil sensor analog output | MCP3008 CH1, pin 2 |
+| Pump relay control input | Pi GPIO4, physical pin 7; active low |
+| Fan relay control input | Pi GPIO27, physical pin 13; active high |
 
-Power motors from an appropriate external supply, not a Pi GPIO pin. Keep electronics above the reservoir and protect wiring from water.
+The MCP3008 numbers above are **DIP chip pins**, not Pi header pins. Enable SPI.
+Power compatible sensor modules as specified by their manufacturers, connect their
+grounds to Pi ground, and ensure their analog outputs never exceed the MCP3008
+3.3 V supply. Check the actual module pin labels; don't assume wire colors.
+
+The fan does **not** connect to GPIO27 directly: GPIO27 drives the fan relay
+input. GPIO4 similarly drives the pump relay input. Use relay inputs confirmed
+compatible with 3.3 V GPIO and the configured active-high/low behavior; a 5 V
+input that drives the GPIO above 3.3 V needs a suitable interface. Connect relay
+logic power and ground according to the board manufacturer's instructions.
+With power disconnected, for each motor connect its external supply positive to
+that relay's COM, NO to the motor positive, and motor negative to the external
+supply negative; use a supply and relay rated for the motor's startup current,
+and appropriate motor suppression. Do not power motors from Pi GPIO or the Pi
+3.3 V rail. Check polarity and relay behavior before connecting the motors.
+Keep electronics above the reservoir and protect wiring from water.
 
 ### Software, services, and accounts
 
@@ -58,7 +77,7 @@ Power motors from an appropriate external supply, not a Pi GPIO pin. Keep electr
 - `greenhouse.service` systemd unit.
 - AWS account and IoT Core endpoint/certificates for MQTT telemetry.
 - GitHub repository for source code and pull requests; instructor collaborator access is required.
-- Grafana is not provisioned here; its image below is a mockup.
+- The CloudFormation template provisions a Grafana EC2 instance.
 
 ## Implementation
 
@@ -82,24 +101,51 @@ API_KEY=<generate a unique random key>
 AWS_ROOT_CA=/etc/greenhouse/certs/rootCA.pem
 AWS_CLIENT_CERT=/etc/greenhouse/certs/device.crt
 AWS_PRIVATE_KEY=/etc/greenhouse/certs/device.key
+DEVICE_ID=device_01
+TOPIC=grafana
+AWS_PORT=8883
 API_HOST=127.0.0.1
 API_PORT=8080
 ```
 
 Run manually with `python -m edge.greenhouse`. Optional sensor, GPIO, alarm, and threshold settings are in `edge/greenhouse/settings.py`.
+These are environment variables: `config-demo.py` is not read by the service.
+For the supplied setup, use the provided endpoint and certificate file paths in
+the corresponding variables. The MQTT client ID is always `DEVICE_ID`, not the
+old `CLIENT_ID`; the default publish topic is `grafana/device_01/telemetry`.
+The certificate must have an IoT policy allowing that exact client ID and topic.
+
+The installed systemd unit defaults to `/etc/greenhouse/greenhouse.env`. To
+use a `greenhouse.env` in the repository root instead, keep it private
+(`chmod 600 greenhouse.env`) and add a local override with
+`sudo systemctl edit greenhouse.service`:
+
+```ini
+[Service]
+EnvironmentFile=
+EnvironmentFile=/absolute/path/to/Smart-Greenhouse/greenhouse.env
+```
+
+Replace the example path with the actual absolute path, then run
+`sudo systemctl daemon-reload`. The file is Git-ignored but contains an API key:
+do not force-add or share it. The override takes effect on the next service start.
 
 For systemd, install the app and environment:
 
 ```bash
-sudo useradd --system --create-home --groups gpio greenhouse
+getent passwd greenhouse || sudo useradd --system --create-home --groups gpio,spi greenhouse
 sudo install -d -o greenhouse -g greenhouse /opt/greenhouse
 sudo git clone <repository-url> /opt/greenhouse/app
-sudo python3 -m venv /opt/greenhouse/venv
+sudo python3 -m venv --system-site-packages /opt/greenhouse/venv
 sudo /opt/greenhouse/venv/bin/pip install -r /opt/greenhouse/app/requirements.txt
 sudo install -d -m 0750 /etc/greenhouse/certs
 sudoedit /etc/greenhouse/greenhouse.env
 sudo chmod 600 /etc/greenhouse/greenhouse.env
 ```
+
+The system-site packages provide Raspberry Pi OS's GPIO/SPI backends (including
+`lgpio` on a Pi 5); ensure they are installed on the Pi. The service uses a
+private writable runtime directory for `lgpio` notification pipes.
 
 Install certificates under `/etc/greenhouse/certs` with permissions that allow the `greenhouse` service account to read them. Then install and enable the unit:
 
@@ -148,6 +194,95 @@ python -m pytest -q
 ```
 
 Tests use simulated sensors and actuators; they do not prove the physical hardware works.
+
+## Cloud deployment and verification
+
+The self-contained [CloudFormation template](greenhouse-stack.yaml) contains
+the Glue script, IoT SQL, Athena named queries and Grafana bootstrap/provisioning
+configuration. The independently readable [Glue script](cloud/curate_telemetry.py)
+matches the embedded version; [Athena SQL](cloud/athena.sql) contains the repair
+and hourly queries. [Grafana datasource configuration](cloud/grafana-datasources.yaml.template)
+is a reference copy: CloudFormation substitutions and bootstrap-injected PEMs
+make it usable on the instance. Changes to either copy must also be made in the
+template.
+
+1. In AWS CloudFormation, create a stack using `greenhouse-stack.yaml` in the
+   desired region. Enter the printed `DeviceId` (for this unit `device_01`),
+   a unique non-default Grafana admin password (at least 12 characters), and
+   your public IP `/32` for `GrafanaCidr`. Leave `TopicRoot` as `grafana`.
+   A default VPC, an EC2-capable region and outbound internet access are required.
+   Acknowledge IAM resource creation. Restrict SSH to your own IP or use Session
+   Manager. Do not put passwords in the repository or shell history. The stack
+   creates billable AWS resources. On an existing stack, review the change set
+   first: this version uses generated bucket names, so updating a stack with
+   explicitly named buckets may replace them and fail if the old buckets are
+   not empty. Back up data and plan any migration before approving changes.
+2. The stack creates a new IoT Thing and two certificates, not an attachment to
+   an existing Thing. Existing resources with the same names can cause creation
+   to fail; do not delete or replace them without checking ownership and data.
+   Obtain the stack's device certificate and private key from the Secrets
+   Manager secret named in `DeviceCertificateSecret`, install them and Amazon
+   Root CA 1 on the Pi with restrictive permissions, and set their paths in the
+   environment. Alternatively, explicitly attach the stack's device policy to
+   the existing device certificate after verifying it belongs to this device;
+   never reuse the Grafana certificate for the Pi. Remove any old permissive
+   test policy from both certificates after confirming the new policies work:
+   attaching a restrictive policy does not override permissions granted by an
+   additional permissive one.
+3. Set `AWS_HOST` to the stack's `IotEndpoint` output, start the Pi service,
+   and subscribe in the IoT MQTT test client to `grafana/device_01/telemetry`.
+   Confirm readings and decisions approximately every five seconds and client
+   ID `device_01`. The device policy permits publishing only its telemetry and
+   status topics. The separate Grafana policy permits connecting as
+   `device_01-grafana` and subscribing/receiving only realtime and status;
+   it does not permit publishing.
+4. The enabled rules `gh_device_01_raw_to_s3` and `gh_device_01_realtime`
+   both use `SELECT * FROM 'grafana/device_01/telemetry'`. The first stores
+   unique JSON objects under `raw/telemetry/year=YYYY/month=MM/day=DD/` in
+   the `RawBucket` output; the second republishes to
+   `grafana/device_01/realtime`. The `CuratedBucket` holds Parquet and the
+   job script; `AthenaBucket` holds query results. All three have all four
+   S3 Block Public Access settings enabled.
+5. In Glue, run the job named by `GlueJobName` on demand and confirm success.
+   It bookmarks raw files, deduplicates `(device_id, ts)` against existing
+   curated data, and writes date-partitioned Parquet. Then select the stack's
+   `AthenaWorkGroup` and `AthenaDatabase` in Athena. Run `MSCK REPAIR TABLE
+   curated_telemetry` after each job to register partitions, then run the
+   saved hourly query or [cloud/athena.sql](cloud/athena.sql). Verify results
+   against the raw messages. Glue timestamps and date partitions use UTC.
+6. The Glue scheduled trigger starts enabled on **creation**, at 05:00 UTC
+   daily, i.e. midnight Montreal time in December (EST). Glue cron is UTC and
+   does not adjust automatically for daylight saving time. An existing stopped
+   trigger is not necessarily started by updating `StartOnCreation`: check
+   `aws glue get-trigger --name gh-device_01-nightly` and, if its state is not
+   `ACTIVATED`, run `aws glue start-trigger --name gh-device_01-nightly` in the
+   stack region. Check Glue job run history for actual successful nightly runs.
+   Enabling it now cannot produce runs for dates that have already passed.
+7. Open the stack's `GrafanaUrl` from the allowed IP and sign in with the
+   supplied admin password. Check both MQTT and Athena data sources and the
+   installed MQTT, Athena and button plugins. EC2 creation does not guarantee
+   bootstrap success: inspect `/var/log/grafana-bootstrap.log` and the Grafana
+   service logs via Session Manager if needed. The URL uses HTTP; use a secure
+   tunnel or add HTTPS before using it over an untrusted network. Create and
+   verify dashboard panels; the template does not provision a dashboard.
+8. Test the `TEMP_HIGH` and `SOIL_LOW` thresholds safely. Telemetry contains
+   numeric hysteresis state flags each cycle and `alarm_events` only on changes.
+   CloudWatch alarms aggregate states over a minute and notify SNS on alarm/OK
+   transitions; short transitions can be missed, and missing telemetry can lead
+   to `INSUFFICIENT_DATA`. Confirm the optional SNS email subscription.
+
+The images below are existing project evidence, not proof that a newly deployed
+stack or a particular nightly run succeeded. Capture fresh, dated screenshots
+for the rules, policies, all bucket settings and objects, successful Glue run and
+schedule, Athena results, alarms, and Grafana once verified; redact credentials.
+
+![IoT rules](aws_screenshots/iot-rules.png)
+![IoT policies](aws_screenshots/iot-policies.png)
+![Raw data](aws_screenshots/raw-final-data.png)
+![Curated data](aws_screenshots/curated-finale-data.png)
+![Glue job](aws_screenshots/etl-job.png)
+![Athena query](aws_screenshots/athena-finale-data.png)
+![Grafana EC2](aws_screenshots/grafana-ec2.png)
 
 ## Screenshots of working features
 

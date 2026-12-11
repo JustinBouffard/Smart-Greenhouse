@@ -72,6 +72,8 @@ class ServiceReadingTests(unittest.TestCase):
         self.assertEqual(reading["soil_moisture_pct"], 75.0)
         self.assertEqual(reading["fan_seconds"], 2)
         self.assertEqual(reading["fan_reason"], "TEMP_WARM")
+        self.assertIsInstance(reading["ts"], int)
+        self.assertEqual((reading["temp_high"], reading["soil_low"]), (0, 0))
         self.assertEqual(last_pump_at, None)
 
     def test_critical_soil_updates_last_pump_time(self):
@@ -126,6 +128,14 @@ class ServiceReadingTests(unittest.TestCase):
                 {"name": "SOIL_LOW", "state": "RAISED"},
             ],
         )
+        self.assertEqual((raised["temp_high"], raised["soil_low"]), (1, 1))
+
+        stable, _ = build_reading(
+            self.settings, FakeSensor(0.60), FakeSensor(0.84),
+            self.actuators, self.alarms, last_pump_at, 100.5,
+        )
+        self.assertEqual(stable["alarm_events"], [])
+        self.assertEqual((stable["temp_high"], stable["soil_low"]), (1, 1))
 
         cleared, _ = build_reading(
             self.settings,
@@ -143,6 +153,7 @@ class ServiceReadingTests(unittest.TestCase):
                 {"name": "SOIL_LOW", "state": "CLEARED"},
             ],
         )
+        self.assertEqual((cleared["temp_high"], cleared["soil_low"]), (0, 0))
 
 
 if __name__ == "__main__":

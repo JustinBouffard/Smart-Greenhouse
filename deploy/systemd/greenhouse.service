@@ -7,10 +7,12 @@ After=network-online.target
 Type=simple
 User=greenhouse
 Group=greenhouse
-SupplementaryGroups=gpio
-WorkingDirectory=/opt/greenhouse/app
+SupplementaryGroups=gpio spi
+RuntimeDirectory=greenhouse
+WorkingDirectory=/run/greenhouse
 EnvironmentFile=/etc/greenhouse/greenhouse.env
 Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/greenhouse/app
 ExecStart=/opt/greenhouse/venv/bin/python -m edge.greenhouse
 Restart=on-failure
 RestartSec=5

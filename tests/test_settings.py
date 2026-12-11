@@ -26,6 +26,12 @@ class SettingsTests(unittest.TestCase):
         self.assertFalse(settings.pump_active_high)
         self.assertEqual(settings.fan_gpio_pin, 22)
 
+    def test_device_id_and_topic_match_the_cloud_stack(self):
+        settings = Settings.from_env(self.environ)
+        self.assertEqual(settings.device_id, "device_01")
+        self.assertEqual(settings.aws_port, 8883)
+        self.assertEqual(settings.telemetry_topic, "grafana/device_01/telemetry")
+
     def test_missing_required_secrets_are_reported(self):
         with self.assertRaisesRegex(ValueError, "AWS_HOST"):
             Settings.from_env({"API_KEY": "test-key"})
